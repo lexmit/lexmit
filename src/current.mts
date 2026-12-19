@@ -60,7 +60,7 @@ export function flattenBundle(
     prefix = '',
     issues: LocaleIssue[] = []
 ): Record<string, string> {
-    const flat: Record<string, string> = Object.create(null)
+    const flat = Object.create(null) as Record<string, string>
     if (!isPlainObject(value)) {
         errors.push(`'${localeId}' must contain a JSON object`)
         issues.push({ type: 'invalid-root' })
@@ -178,7 +178,7 @@ export function isMechanicalSyncDebt(
 ) {
     if (issue.type === 'stale-scaffold') return true
     if (issue.type !== 'unknown-key') return false
-    return locale.targetValues[issue.key!]?.kind === TARGET_VALUE_KIND.UNTRANSLATED_SCAFFOLD
+    return locale.targetValues[issue.key]?.kind === TARGET_VALUE_KIND.UNTRANSLATED_SCAFFOLD
 }
 
 export function singularPluralPairs(sourceKeys: string[]) {
@@ -199,7 +199,7 @@ export function inspectTranslationBundle(
     const warnings: LocaleIssue[] = []
     const reviewNotices: LocaleIssue[] = []
     const bundleFlat = flattenBundle(bundle, id, errors, '', issues)
-    const targetValues: Record<string, TargetValue | undefined> = Object.create(null)
+    const targetValues = Object.create(null) as Record<string, TargetValue | undefined>
     for (const key of sourceKeys) {
         targetValues[key] = parseTargetForInspection(id, key, bundleFlat[key], errors, issues)
     }
@@ -347,7 +347,7 @@ export function planFilledLocale(inspection: Inspection, locale: LocaleInspectio
         }
     }
 
-    const strings: Record<string, string> = Object.create(null)
+    const strings = Object.create(null) as Record<string, string>
     let addedScaffolds = 0
     let refreshedScaffolds = 0
     for (const key of inspection.sourceKeys) {

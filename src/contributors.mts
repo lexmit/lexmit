@@ -208,7 +208,10 @@ export function localeCommitComparer({
 export async function collectTranslationContributors(
     localeIds: string[],
     fetchCommits: FetchCommits,
-    changesLocaleJson = localeCommitComparer()
+    changesLocaleJson: (
+        localeId: string,
+        commit: GitHubCommit
+    ) => boolean | Promise<boolean> = localeCommitComparer()
 ) {
     const contributors: TranslationContributors = {}
     const creators: Record<string, string> = {}
@@ -330,8 +333,8 @@ async function fetchMaintainers(repository: string, token: string) {
         if (!Array.isArray(collaborators)) {
             throw new Error('GitHub returned invalid collaborator data')
         }
-        for (const collaborator of collaborators) {
-            if (typeof collaborator?.login !== 'string') {
+        for (const collaborator of collaborators as unknown[]) {
+            if (!isPlainObject(collaborator) || typeof collaborator.login !== 'string') {
                 throw new Error('GitHub returned a collaborator without a login')
             }
             maintainers.add(collaborator.login)

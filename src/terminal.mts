@@ -95,7 +95,7 @@ export function renderPlaceholderText(value: string, styles?: SemanticStyles) {
     for (const name of placeholderContract(value)) {
         remaining.set(name, (remaining.get(name) ?? 0) + 1)
     }
-    return value.replace(/\{(\w+)\}/gu, (token, name) => {
+    return value.replace(/\{(\w+)\}/gu, (token, name: string) => {
         const count = remaining.get(name) ?? 0
         if (count === 0) return token
         remaining.set(name, count - 1)

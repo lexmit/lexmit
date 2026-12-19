@@ -85,9 +85,11 @@ function draftsParam(params: Params) {
         "Parameter 'drafts' must be a non-empty array of objects with string 'key' and 'text'"
     )
     if (!Array.isArray(value) || value.length === 0) throw invalid
-    const drafts: Record<string, string> = Object.create(null)
-    for (const draft of value) {
-        if (typeof draft?.key !== 'string' || typeof draft?.text !== 'string') throw invalid
+    const drafts = Object.create(null) as Record<string, string>
+    for (const item of value as unknown[]) {
+        if (typeof item !== 'object' || item === null) throw invalid
+        const draft = item as Record<string, unknown>
+        if (typeof draft.key !== 'string' || typeof draft.text !== 'string') throw invalid
         drafts[draft.key] = draft.text
     }
     return drafts
@@ -447,15 +449,16 @@ const METHODS: Record<string, (cwd: string, params: Params) => unknown> = {
 }
 
 function parseRequest(line: string): Request {
-    let value
+    let parsed: unknown
     try {
-        value = JSON.parse(line)
+        parsed = JSON.parse(line)
     } catch {
         throw new RequestError('invalid-request', 'Request is not valid JSON')
     }
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
         throw new RequestError('invalid-request', 'Request must be a JSON object')
     }
+    const value = parsed as Record<string, unknown>
     const id = typeof value.id === 'string' ? value.id : null
     if (value.v !== PROTOCOL_VERSION) {
         throw Object.assign(
@@ -475,7 +478,7 @@ function parseRequest(line: string): Request {
             id,
         })
     }
-    return { id, method: value.method, params }
+    return { id, method: value.method, params: params as Params }
 }
 
 export function handleLine(cwd: string, line: string) {

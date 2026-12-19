@@ -507,7 +507,9 @@ export async function planInit(options: InitOptions, context: PlanContext): Prom
         try {
             existing = parseConfig(configText)
         } catch (error) {
-            throw new Error(`${errorMessage(error)}. Fix it or delete it, then run init again.`)
+            throw new Error(`${errorMessage(error)}. Fix it or delete it, then run init again.`, {
+                cause: error,
+            })
         }
     }
     // An unborn HEAD fails this lookup too, which is right: nothing is committed yet.
@@ -726,7 +728,7 @@ function writePlan(plan: InitPlan) {
         }
     } catch (error) {
         const done = written.length > 0 ? ` Already written: ${written.join(', ')}.` : ''
-        throw new Error(`${errorMessage(error)}.${done}`)
+        throw new Error(`${errorMessage(error)}.${done}`, { cause: error })
     }
 }
 

@@ -107,7 +107,7 @@ function planLocale(
     const locale = history.snapshot.locales.get(localeId)!
     const entries = summary.locales.get(localeId)?.entries
     const sourceKeySet = new Set(sourceKeys)
-    const strings: Record<string, string> = Object.create(null)
+    const strings = Object.create(null) as Record<string, string>
     const operations: SyncOperation[] = []
     const obsoleteTargets: ObsoleteTarget[] = []
 

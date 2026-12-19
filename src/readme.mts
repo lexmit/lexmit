@@ -114,9 +114,12 @@ function buildLocaleRows(inspection: Inspection, contributors: TranslationContri
 
     return {
         sourceLocale: inspection.sourceLocale,
-        names: Object.fromEntries([
+        names: Object.fromEntries<string>([
             [inspection.sourceLocale, localeNativeName(inspection.sourceLocale)],
-            ...inspection.locales.map((locale) => [locale.id, localeNativeName(locale.id)]),
+            ...inspection.locales.map((locale): [string, string] => [
+                locale.id,
+                localeNativeName(locale.id),
+            ]),
         ]),
         contributors,
     }

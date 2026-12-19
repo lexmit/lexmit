@@ -1031,7 +1031,7 @@ export async function runI18nValidation(options: CliOptions = {}) {
         return 1
     }
     const { summary, review, unavailable } = resolved
-    const unwrittenFallback = new Map()
+    const unwrittenFallback = new Map<string, number>()
     for (const { locale, issue } of review ?? []) {
         deferred.add(issue.message)
         unwrittenFallback.set(locale, (unwrittenFallback.get(locale) ?? 0) + 1)

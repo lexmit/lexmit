@@ -94,7 +94,7 @@ test('NUL framing preserves tabs and newlines in diff paths', () => {
     assert.equal(
         adapterWithOutput(output)
             .treesAtRevisions([baseline, revision], 'i18n')
-            .get(revision)
+            .get(revision)!
             .get(path),
         newBlob
     )

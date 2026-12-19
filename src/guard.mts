@@ -140,7 +140,7 @@ export function checkReadmeProse(before: string, after: string) {
 }
 
 function localeTargets(text: string, localeId: string, label: string) {
-    const snapshot = snapshotFromBundles(label, { [localeId]: JSON.parse(text) })
+    const snapshot = snapshotFromBundles(label, { [localeId]: JSON.parse(text) as unknown })
     return snapshot.locales.get(localeId)!.targets
 }
 
