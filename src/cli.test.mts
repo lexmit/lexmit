@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import manifest from '../package.json' with { type: 'json' }
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -55,7 +56,6 @@ test('help leads with workflow grammar and grouped public commands', () => {
 
 test('--version prints the package version and takes no arguments', () => {
     const cli = fileURLToPath(new URL('./cli.mts', import.meta.url))
-    const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
     const cwd = mkdtempSync(join(tmpdir(), 'lexmit-version-'))
     try {
         const version = spawnSync(process.execPath, [cli, '--version'], { cwd, encoding: 'utf8' })
@@ -94,15 +94,15 @@ test('a closed output pipe ends the CLI quietly with status 141', async () => {
         const missing = spawn(process.execPath, [cli, 'missing', 'de'], { cwd })
         let stderr = ''
         missing.stderr.on('data', (chunk) => (stderr += chunk))
-        const [line] = await once(createInterface({ input: missing.stdout }), 'line')
+        const line: unknown = (await once(createInterface({ input: missing.stdout }), 'line'))[0]
         missing.stdout.destroy()
-        const [status] = await once(missing, 'close')
+        const status: unknown = (await once(missing, 'close'))[0]
         assert.deepEqual([status, stderr], [141, ''])
         assert.equal(line, 'Deutsch (de): 0/3000 translated, 0%')
 
         const unknown = spawn(process.execPath, [cli, 'unknown-command'], { cwd })
         unknown.stderr.destroy()
-        const [unknownStatus] = await once(unknown, 'close')
+        const unknownStatus: unknown = (await once(unknown, 'close'))[0]
         assert.equal(unknownStatus, 141)
     } finally {
         rmSync(cwd, { recursive: true, force: true })

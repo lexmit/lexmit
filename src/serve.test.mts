@@ -730,10 +730,10 @@ test('an edit that lands after the temp file is written is not overwritten', asy
         const de = join(cwd, 'locales', 'de.json')
         const { snapshot } = sendInProcess(cwd, 'translate.list', { locale: 'de' }).result!
         const write = fs.writeFileSync
-        fs.writeFileSync = ((path: PathOrFileDescriptor, ...rest: unknown[]) => {
+        fs.writeFileSync = (path: PathOrFileDescriptor, ...rest: unknown[]) => {
             ;(write as (...args: unknown[]) => void)(path, ...rest)
             if (String(path).endsWith('.tmp')) write(de, '{\n    "other": "Andere"\n}\n')
-        }) as typeof fs.writeFileSync
+        }
         let response
         try {
             response = sendInProcess(cwd, 'translate.save', {

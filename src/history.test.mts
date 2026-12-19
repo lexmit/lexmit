@@ -952,7 +952,7 @@ test('historical non-string leaves fail instead of becoming semantic absence', a
         ['boolean', true],
         ['null', null],
         ['array', ['text']],
-    ]
+    ] as const
     for (const position of ['source', 'target']) {
         for (const [type, value] of malformedValues) {
             await t.test(`${position} ${type}`, () => {

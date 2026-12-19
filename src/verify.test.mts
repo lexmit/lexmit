@@ -427,10 +427,10 @@ const FLAT_KEY_SHAPES = [
         key: 'constructor.name',
     },
     { name: 'a __proto__ path', en: { '__proto__.p': 'Banana', a: 'A' }, key: '__proto__.p' },
-    // A JavaScript object literal would set the prototype, so this one comes from JSON.
+    // A computed key keeps __proto__ as an ordinary property.
     {
         name: 'a __proto__ leaf',
-        en: JSON.parse('{"__proto__":"Banana","a":"A"}'),
+        en: { ['__proto__']: 'Banana', a: 'A' },
         key: '__proto__',
     },
 ]

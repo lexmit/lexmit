@@ -9,3 +9,40 @@ printWidth = 100
 typeAware = true
 typeCheck = true
 ignorePatterns = ["dist/"]
+
+[[lint.overrides]]
+files = ["**/*.test.mts"]
+[lint.overrides.rules]
+# The Node test runner tracks registered tests and reports rejected callbacks.
+"@typescript-eslint/no-floating-promises" = [
+    "error",
+    { allowForKnownSafeCalls = [{ from = "package", package = "node:test", name = "test" }] },
+]
+
+# Test doubles implement async APIs even when they return a fixture immediately.
+"@typescript-eslint/require-await" = "off"
+
+# These tests inspect untyped JSON replies field by field, including malformed responses.
+[[lint.overrides]]
+files = ["src/serve.test.mts", "src/status-json.test.mts"]
+[lint.overrides.rules]
+"@typescript-eslint/no-unsafe-assignment" = "off"
+"@typescript-eslint/no-unsafe-member-access" = "off"
+"@typescript-eslint/no-unsafe-return" = "off"
+
+[[lint.overrides]]
+files = ["src/serve.test.mts"]
+[lint.overrides.rules]
+"@typescript-eslint/no-unsafe-argument" = "off"
+"@typescript-eslint/no-unsafe-call" = "off"
+
+# Match literal ANSI escapes in terminal output and exact indentation in generated YAML.
+[[lint.overrides]]
+files = ["src/cli.test.mts", "src/status.test.mts"]
+[lint.overrides.rules]
+no-control-regex = "off"
+
+[[lint.overrides]]
+files = ["src/init-files.test.mts", "src/verify-workflow.test.mts"]
+[lint.overrides.rules]
+no-regex-spaces = "off"

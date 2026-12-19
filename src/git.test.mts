@@ -128,7 +128,7 @@ for (const [name, output] of [
 
 test('on Windows Git is found only in absolute PATH folders', () => {
     const anything = () => true
-    const unsafe = '.;tools;\\Git\\cmd;\\\;\\\\server;C:'
+    const unsafe = '.;tools;\\Git\\cmd;\\;\\\\server;C:'
     assert.throws(() => gitExecutable('win32', unsafe, anything), /Git was not found/u)
     const quoted = (candidate: string) => candidate === 'C:\\Tools;Git\\cmd\\git.exe'
     assert.equal(
