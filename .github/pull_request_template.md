@@ -12,7 +12,7 @@
 
 ## Validation
 
-- [ ] Ran the checks locally (`bun check`, `bun fmt --check`, `bun run test`, `bun run test:node`)
+- [ ] Ran the checks locally (`bun lint`, `bun fmt --check`, `bun run test`, `bun run test:node`)
 - [ ] Tried the change by hand
 - [ ] Left to CI
 
