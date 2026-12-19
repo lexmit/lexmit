@@ -5,6 +5,10 @@ GitHub Release notes, so entries are written for someone upgrading.
 
 ## Unreleased
 
+### Changed
+
+- Bundled the CLI and runtime, reducing the npm package to six files.
+
 ## 0.5.0
 
 ### Changed
