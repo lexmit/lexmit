@@ -42,7 +42,8 @@
         }
     },
     "files": [
-        "dist/*.mjs",
+        "dist/cli.mjs",
+        "dist/runtime.mjs",
         "dist/runtime.d.mts"
     ],
     "scripts": {
@@ -55,7 +56,6 @@
         "prepublishOnly": "bun run build"
     },
     "devDependencies": {
-        "@types/node": "^26.6.5",
-        "typescript": "7.0.2"
+        "@types/node": "^26.6.5"
     }
 }
