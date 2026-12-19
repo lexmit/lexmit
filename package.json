@@ -48,6 +48,7 @@
     ],
     "scripts": {
         "build": "bun build src/cli.mts src/runtime.mts --target=node --dts --outdir dist --entry-naming='[name].mjs' --minify --keep-names",
+        "lint": "bun lint --no-script --max-warnings=0 --report-unused-disable-directives-severity=error",
         "test": "bun test --timeout 60000",
         "test:node": "node --test \"src/*.test.mts\" \"scripts/*.test.mts\"",
         "release": "bun scripts/release.mts",
