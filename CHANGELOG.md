@@ -7,7 +7,7 @@ GitHub Release notes, so entries are written for someone upgrading.
 
 ### Changed
 
-- The npm package now ships the CLI and runtime as two bundles. Node.js 22 or later is still required.
+- Bundled the CLI and runtime, reducing the npm package to six files.
 
 ## 0.5.0
 
