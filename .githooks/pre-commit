@@ -13,7 +13,7 @@ trap 'exit 1' HUP INT TERM
 # Let Git select the index, including the temporary index used by git commit --only.
 git checkout-index --all --ignore-skip-worktree-bits --prefix="$snapshot/"
 
-if ! (cd "$snapshot" && bun run fmt --check); then
-    printf '%s\n' 'Lexmit formatting check failed. Run bun run fmt and stage the intended changes.' >&2
+if ! (cd "$snapshot" && bun fmt --check); then
+    printf '%s\n' 'Lexmit formatting check failed. Run bun fmt and stage the intended changes.' >&2
     exit 1
 fi

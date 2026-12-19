@@ -216,7 +216,7 @@ function flattenForHistory(
     bundle: unknown,
     label: string,
     prefix = '',
-    flat: Record<string, string> = Object.create(null)
+    flat: Record<string, string> = Object.create(null) as Record<string, string>
 ): Record<string, string> {
     if (!isPlainObject(bundle)) {
         throw new I18nHistoryDataError(`${label} must contain a JSON object`)

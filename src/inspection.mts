@@ -28,7 +28,7 @@ class KeyConflictError extends Error {
 
 function parseBundle(path: string, localeId: string): unknown {
     let text
-    let value
+    let value: unknown
     try {
         text = UTF8_DECODER.decode(readUnlinkedFile(path))
         value = JSON.parse(text)
@@ -116,8 +116,8 @@ export function inspectLocales(i18nDir = lexmitConfig().i18nDir, localeId?: stri
                 issues,
                 warnings: [],
                 reviewNotices: [],
-                strings: Object.create(null),
-                targetValues: Object.create(null),
+                strings: Object.create(null) as LocaleInspection['strings'],
+                targetValues: Object.create(null) as LocaleInspection['targetValues'],
                 acceptedKeys: [],
                 pendingKeys: [],
                 pendingPlaceholderIncompatibleKeys: [],

@@ -4,7 +4,7 @@ import type { HistoryAnalysis, HistoryGit } from './history.mts'
 import type { HistoryEvent, HistorySnapshot } from './history-events.mts'
 import type { SyncPlan, SyncOperation } from './sync.mts'
 import { serializeLocale } from './files.mts'
-import { TARGET_VALUE_KIND } from './runtime.mts'
+import { TARGET_VALUE_KIND, type TargetValue } from './runtime.mts'
 import { HISTORY_EVENT } from './history-events.mts'
 import { CONFIG_FILE, lexmitConfig, loadConfig } from './config.mts'
 import { SOURCE_LOCALE } from './inspection.mts'
@@ -115,7 +115,8 @@ export function summarizeWorkflow({
         if (event.kind === HISTORY_EVENT.SOURCE_RETURN_CLEARED)
             summary.sourceReturnClears.push(item)
     }
-    const baseLocales = baseSnapshot?.locales ?? new Map()
+    const baseLocales =
+        baseSnapshot?.locales ?? new Map<string, { targets: Map<string, TargetValue> }>()
     for (const [localeId, baseLocale] of baseLocales) {
         const currentLocale = currentSnapshot.locales.get(localeId)
         for (const [key, value] of baseLocale.targets) {

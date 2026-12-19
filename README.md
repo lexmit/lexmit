@@ -270,11 +270,13 @@ Each version's changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Contributing
 
-Run `bun install` in your Lexmit checkout to install development dependencies and enable
+Use Bun 1.5.0. Run `bun install` in your checkout to install development dependencies and enable
 `.githooks`. Hook setup skips checkouts that already use custom Git hooks.
 
-Before each commit, the hook runs `bun run fmt --check` on the staged files. If the check
-fails, run `bun run fmt` and stage the changes you want to commit.
+Before each commit, the hook runs `bun fmt --check` on the staged files. If the check
+fails, run `bun fmt` and stage the changes you want to commit.
+
+Run `bun lint` to check types and lint the project. Warnings and unused suppressions fail the check.
 
 ## Origin
 

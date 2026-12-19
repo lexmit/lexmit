@@ -248,7 +248,8 @@ export function applyReviewAction(
         }
         return { changed: true, storedValue: candidate.currentTargetText }
     }
-    if (action !== REVIEW_ACTION.EDIT) throw new Error(`Unknown review action '${action}'`)
+    if (action !== REVIEW_ACTION.EDIT)
+        throw new Error(`Unknown review action '${action as string}'`)
 
     if (editedTarget === undefined) throw new Error('An Edit action requires target text')
     const problems = reviewEditProblems(candidate, editedTarget)
@@ -343,7 +344,8 @@ export function planReviewAction(
         const updated = replaceTargetLeaf(bundle, candidate.key, candidate.currentTargetText)
         return { kind: 'write', bundle: updated }
     }
-    if (action !== REVIEW_ACTION.EDIT) throw new Error(`Unknown review action '${action}'`)
+    if (action !== REVIEW_ACTION.EDIT)
+        throw new Error(`Unknown review action '${action as string}'`)
     if (text === undefined) throw new Error('An Edit action requires target text')
     // An empty answer at the Edit prompt means Skip, and the same holds for any client.
     if (text.trim().length === 0) return { kind: 'skip' }

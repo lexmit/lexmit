@@ -181,7 +181,7 @@ export function createGitAdapter({
             return id.length > 0 ? id : undefined
         },
 
-        isAncestor(ancestor: string, descendant: string) {
+        isAncestor(this: void, ancestor: string, descendant: string) {
             return (
                 call(['merge-base', '--is-ancestor', ancestor, descendant], {
                     expectedExitCodes: [1],
@@ -264,9 +264,9 @@ export function createGitAdapter({
         },
 
         treesAtRevisions(revisions: string[], path: string) {
-            if (revisions.length === 0) return new Map()
+            if (revisions.length === 0) return new Map<string, Map<string, string>>()
             const entries = this.treeBlobs(revisions[0]!, path)
-            const trees = new Map([[revisions[0], new Map(entries)]])
+            const trees = new Map([[revisions[0]!, new Map(entries)]])
             if (revisions.length === 1) return trees
             const input = revisions
                 .slice(1)
@@ -294,7 +294,7 @@ export function createGitAdapter({
             let index = 0
             function save() {
                 trees.set(
-                    revisions[index],
+                    revisions[index]!,
                     new Map(
                         [...entries].sort(([left], [right]) =>
                             Buffer.compare(Buffer.from(left), Buffer.from(right))
@@ -347,7 +347,7 @@ export function createGitAdapter({
         // prospective tree, so they are reported rather than guessed at.
         indexBlobs(path: string) {
             const result = call(['ls-files', '--stage', '-z', '--', path])
-            const entries = new Map()
+            const entries = new Map<string, string>()
             const conflicted = new Set<string>()
             for (const line of splitNulTerminated(result.stdout)) {
                 const tab = line.indexOf('\t')

@@ -101,6 +101,8 @@ export function writeSerializedFileAtomically(
                 throw new AggregateError(
                     [error, cleanupError],
                     `Refused to replace '${filePath}' and failed to remove temporary file '${temporaryPath}'`,
+                    // Keep the original replacement failure as the cause; both errors are in errors.
+                    // eslint-disable-next-line preserve-caught-error
                     { cause: error }
                 )
             }

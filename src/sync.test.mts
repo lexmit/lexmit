@@ -349,14 +349,12 @@ test('English nesting and order determine serialized target structure', () => {
 })
 
 test('a __proto__ key is planned like any other key, at the top level and nested', () => {
-    // A JavaScript object literal would set the prototype instead, so these come from JSON.
+    // Computed keys keep __proto__ as an ordinary property.
     const plan = planFor(
-        JSON.parse(`[
-            { "en": { "__proto__": "A", "group": { "__proto__": "B" }, "other": "C" },
-              "de": { "__proto__": "X", "group": { "__proto__": "Y" } } },
-            { "en": { "__proto__": "A2", "group": { "__proto__": "B" }, "other": "C" },
-              "de": { "__proto__": "X", "group": { "__proto__": "Y" } } }
-        ]`)
+        ['A', 'A2'].map((text) => ({
+            en: { ['__proto__']: text, group: { ['__proto__']: 'B' }, other: 'C' },
+            de: { ['__proto__']: 'X', group: { ['__proto__']: 'Y' } },
+        }))
     )
     assert.equal(
         JSON.stringify(localePlan(plan).bundle),

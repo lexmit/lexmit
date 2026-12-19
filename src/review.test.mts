@@ -209,7 +209,7 @@ for (const [form, committedValue, editedValue] of [
                     const history = analyzeCommittedHistory(reviewOptions(directory, baseline))
                     const entry = summarizeHistory(history).locales.get('de')!.entries.get('value')!
                     assert.equal(entry.effectiveState, 'accepted')
-                    assert.equal(entry.checkpoint!.sourceText, 'B')
+                    assert.equal(entry.checkpoint.sourceText, 'B')
                     assert.equal(history.events.at(-1)!.kind, 'keep')
                     return
                 }
