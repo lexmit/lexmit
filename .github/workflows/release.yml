@@ -112,21 +112,8 @@ jobs:
             - run: bun install --frozen-lockfile
             - run: bun run build
 
-            # Installs the packed tarball the way a user would, so a file missing from the
-            # package fails here instead of in a published version, which can never be replaced.
             - name: Test the packed tarball
-              run: |
-                  set -euo pipefail
-
-                  TARBALL="$GITHUB_WORKSPACE/$(npm pack --ignore-scripts --silent)"
-                  cd "$(mktemp -d)"
-                  npm init --yes > /dev/null
-                  npm install --no-audit --no-fund "$TARBALL"
-                  npx --no-install lexmit help > /dev/null
-                  node --input-type=module -e "
-                    import { parseSourceValue, parseTargetValue, resolveTargetValue } from '@lexmit/lexmit/runtime'
-                    if (resolveTargetValue(parseSourceValue('Play'), parseTargetValue('! Play')) !== 'Play') process.exit(1)
-                  "
+              run: sh scripts/check-package.sh
 
             - name: Draft the GitHub Release
               env:
@@ -135,8 +122,7 @@ jobs:
                   awk -v heading="## $VERSION" '$0 == heading { found = 1; next } /^## / { if (found) exit } found' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
                   gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
 
-            # Publishes the files the tarball test just installed. Provenance is attached
-            # automatically because the trusted publisher identifies this workflow.
+            # Publish the tested build without running the build script again.
             - run: npm publish --ignore-scripts --provenance
 
             - name: Publish the GitHub Release
