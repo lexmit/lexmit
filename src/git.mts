@@ -382,7 +382,7 @@ export function createGitAdapter({
         // files Git is not tracking at all. An untracked locale file is invisible to diff, but
         // staging an owned directory would sweep it into the commit, so it counts as changed.
         changedPathsSince(revision: string) {
-            const tracked = call(['diff', '--name-only', '-z', revision])
+            const tracked = call(['diff', '--no-renames', '--name-only', '-z', revision])
             const untracked = call(['ls-files', '--others', '--exclude-standard', '-z'])
             return [
                 ...new Set([
