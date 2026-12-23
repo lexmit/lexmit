@@ -50,6 +50,7 @@ export type SyncResult = {
     finalHistory: HistoryAnalysis
 }
 type Write = (path: string, serialized: string) => boolean | void
+type InspectedLocales = { locales: Pick<Inspection['locales'][number], 'id' | 'issues'>[] }
 export type SyncOptions = HistoryOptions & CliIO & { i18nDir?: string; write?: Write }
 
 export const SYNC_OPERATION = Object.freeze({
@@ -191,7 +192,7 @@ export function planI18nSync({
     return { sourceBundle, locales: localePlans }
 }
 
-function currentInputErrors(inspection: Inspection, history: HistoryAnalysis) {
+function currentInputErrors(inspection: InspectedLocales, history: HistoryAnalysis) {
     const summary = summarizeHistory(history)
     const errors: string[] = []
     for (const locale of inspection.locales) {
@@ -210,7 +211,7 @@ function currentInputErrors(inspection: Inspection, history: HistoryAnalysis) {
     return errors
 }
 
-function validateCurrentInput(inspection: Inspection, history: HistoryAnalysis) {
+export function validateCurrentInput(inspection: InspectedLocales, history: HistoryAnalysis) {
     const errors = currentInputErrors(inspection, history)
     if (errors.length > 0) throw new I18nSyncValidationError(errors)
 }

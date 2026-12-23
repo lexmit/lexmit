@@ -84,6 +84,59 @@ async function withFixture(callback: (value: ReturnType<typeof fixture>) => unkn
     }
 }
 
+for (const [name, file, content, expected] of [
+    ['a noncanonical filename', 'pt-br.json', '{}', /canonical casing 'pt-BR.json'/u],
+    ['a blank scaffold', 'de.json', '{"key":"!   "}', /empty-marker/u],
+    ['a control character in a scaffold', 'de.json', '{"key":"! A\\u0000"}', /'key': unicode/u],
+    ['a UTF-8 BOM', 'de.json', '\ufeff{"key":"Y"}', /Failed to parse de.json/u],
+] as const) {
+    test(`verify rejects ${name}, as sync does`, async () => {
+        await withFixture(({ cwd, baseline, write }) => {
+            const options = { cwd, baseline, localeDir: 'i18n' }
+            const path = join(cwd, 'i18n', file)
+            writeFileSync(path, content)
+            assert.throws(() => synchronizeI18n({ ...options, i18nDir: join(cwd, 'i18n') }))
+            assert.throws(() => checkI18nSnapshot(options), expected)
+
+            // The index is judged on its own, even when the working copy is already fixed.
+            git(cwd, ['add', '.'])
+            if (file === 'de.json') write('A', 'Y')
+            else rmSync(path)
+            assert.throws(() => checkStagedI18n(options), expected)
+        })
+    })
+}
+
+test('a committed locale with a misnamed file can be renamed, but not dropped', async () => {
+    for (const misnamed of ['pt-br', 'pt_BR']) {
+        await withFixture(({ cwd, baseline }) => {
+            const options = { cwd, baseline, localeDir: 'i18n' }
+            const path = (id: string) => join(cwd, 'i18n', `${id}.json`)
+            writeFileSync(path(misnamed), '{"key":"Y"}')
+            git(cwd, ['add', '.'])
+            git(cwd, ['commit', '-qm', 'misnamed'])
+            renameSync(path(misnamed), path('pt-BR'))
+            git(cwd, ['add', '-A'])
+            assert.equal(checkStagedI18n(options).pass, true)
+            assert.equal(checkI18nSnapshot(options).pass, true)
+            rmSync(path('pt-BR'))
+            git(cwd, ['add', '-A'])
+            assert.throws(() => checkStagedI18n(options), /target locale is missing/u)
+        })
+    }
+})
+
+test('a BOM that was committed and removed still replays', async () => {
+    await withFixture(({ cwd, baseline, write }) => {
+        writeFileSync(join(cwd, 'i18n/de.json'), '\ufeff{"key":"Y"}')
+        git(cwd, ['commit', '-qam', 'bom'])
+        write('A', 'Y')
+        git(cwd, ['commit', '-qam', 'without bom'])
+        const { history } = checkI18nSnapshot({ cwd, baseline, localeDir: 'i18n' })
+        assert.deepEqual(history.gaps, [])
+    })
+})
+
 test('unrelated staged paths skip history analysis', async () => {
     await withFixture(({ cwd, baseline }) => {
         writeFileSync(join(cwd, 'notes.txt'), 'unrelated')

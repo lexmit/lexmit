@@ -2,14 +2,11 @@ import type { TranslationContributors } from './readme.mts'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { dirname, resolve } from 'node:path'
-import { isDeepStrictEqual } from 'node:util'
-import { parseTargetValue, TARGET_VALUE_KIND } from './runtime.mts'
+import { parseTargetValue } from './runtime.mts'
 import { lexmitConfig } from './config.mts'
 import { inspectLocales, SOURCE_LOCALE } from './inspection.mts'
-import { flattenBundle } from './current.mts'
-import { errorMessage } from './io.mts'
-import { createGitAdapter, gitEnv, gitExecutable } from './git.mts'
-import { resolveHistoryBaseline } from './history.mts'
+import { withoutBom } from './files.mts'
+import { gitEnv, gitExecutable } from './git.mts'
 
 type GitHubCommit = {
     sha: string
@@ -18,7 +15,6 @@ type GitHubCommit = {
 }
 type FetchCommits = (localeId: string, page: number) => Promise<unknown>
 type ReadLocale = (revision: string, localeId: string) => string | undefined
-type IsLegacyRevision = (revision: string) => boolean
 
 const PER_PAGE = 100
 
@@ -45,163 +41,96 @@ export function gitLocaleReader(root: string, localeDir: string): ReadLocale {
     }
 }
 
-// Before a project adopted lexmit it had no reason to keep every value a non-empty string, and
-// credits still cover that history. Arrays, numbers, booleans, null and blank strings are dropped
-// there so the strings around them can still be compared. A blank string is not a translation.
-function withoutLegacyValues(value: unknown): unknown {
-    if (!isPlainObject(value)) return value
-    return Object.fromEntries(
-        Object.entries(value).flatMap(([key, child]): [string, unknown][] => {
-            if (typeof child === 'string') return child.trim().length > 0 ? [[key, child]] : []
-            if (isPlainObject(child)) return [[key, withoutLegacyValues(child)]]
-            return []
-        })
-    )
-}
-
 function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function flattenHistorical(value: unknown, localeId: string, legacy: boolean) {
-    const errors: string[] = []
-    const flat = flattenBundle(legacy ? withoutLegacyValues(value) : value, localeId, errors)
-    if (errors.length > 0) {
-        throw new Error(`Invalid historical locale '${localeId}': ${errors.join('; ')}`)
+// History can hold values that no current file may, from before the project adopted lexmit or from
+// a mistake repaired later in the same pull request. They are not translations, so they are skipped
+// and the strings around them are still compared.
+function historicalStrings(
+    value: Record<string, unknown>,
+    prefix = '',
+    strings = new Map<string, string>()
+) {
+    for (const [key, child] of Object.entries(value)) {
+        const path = prefix ? `${prefix}.${key}` : key
+        if (typeof child === 'string' && child.trim().length > 0) strings.set(path, child)
+        else if (isPlainObject(child)) historicalStrings(child, path, strings)
     }
-    return flat
+    return strings
 }
 
-function canonicalTargetContent(value: unknown, localeId: string, { legacy = false } = {}) {
+function translatedText(storedValue: string) {
+    let parsed
+    try {
+        parsed = parseTargetValue(storedValue)
+    } catch {
+        return undefined
+    }
+    if (!('targetText' in parsed) || parsed.targetText.trim().length === 0) return undefined
+    return parsed.targetText.normalize('NFC')
+}
+
+function canonicalTargetContent(value: Record<string, unknown>) {
     const entries = new Map<string, string>()
-    for (const [key, storedValue] of Object.entries(flattenHistorical(value, localeId, legacy))) {
-        const parsed = parseTargetValue(storedValue)
-        if (parsed.kind !== TARGET_VALUE_KIND.UNTRANSLATED_SCAFFOLD) {
-            entries.set(
-                key,
-                (
-                    parsed as Extract<typeof parsed, { kind: 'accepted' | 'pending' }>
-                ).targetText.normalize('NFC')
-            )
-        }
+    for (const [key, storedValue] of historicalStrings(value)) {
+        const text = translatedText(storedValue)
+        if (text !== undefined) entries.set(key, text)
     }
     return entries
 }
 
-function canonicalSourceContent(value: unknown, legacy: boolean) {
+function canonicalSourceContent(value: Record<string, unknown>) {
     const entries = new Map<string, string>()
-    for (const [key, text] of Object.entries(flattenHistorical(value, SOURCE_LOCALE, legacy))) {
-        entries.set(key, text.normalize('NFC'))
-    }
+    for (const [key, text] of historicalStrings(value)) entries.set(key, text.normalize('NFC'))
     return entries
 }
 
 // A locale file that does not parse as JSON reached main once, and history cannot be rewritten to
 // remove it. Such a revision is uncomparable rather than fatal, so the caller counts it as a change.
-const UNPARSEABLE = Symbol('unparseable')
-
-function parseHistoricalJson(source: string): unknown {
+function parseHistoricalJson(source: string) {
     try {
-        return JSON.parse(source)
+        const value: unknown = JSON.parse(withoutBom(source))
+        return isPlainObject(value) ? value : undefined
     } catch {
-        return UNPARSEABLE
+        return undefined
     }
 }
 
-type ComparisonOptions = {
-    previousLegacy?: boolean
-    currentLegacy?: boolean
-    // English at the compared revision. When it is given, a value copied from English earns no
-    // credit. English that is missing or never parsed cannot be compared, so it filters nothing.
-    source?: string
-}
-
-export function localeJsonChanged(
-    previous: string | undefined,
-    current: string,
-    localeId: string,
-    revision?: string,
-    { previousLegacy = false, currentLegacy = false, source }: ComparisonOptions = {}
-) {
+// The source is English at the compared revision. When it is given, a value copied from English
+// earns no credit. English that is missing or never parsed cannot be compared, so it filters nothing.
+export function localeJsonChanged(previous: string | undefined, current: string, source?: string) {
     const previousBundle = previous === undefined ? {} : parseHistoricalJson(previous)
     const currentBundle = parseHistoricalJson(current)
-    if (previousBundle === UNPARSEABLE || currentBundle === UNPARSEABLE) return true
-    const sourceBundle = source === undefined ? UNPARSEABLE : parseHistoricalJson(source)
+    if (previousBundle === undefined || currentBundle === undefined) return true
+    const sourceBundle = source === undefined ? undefined : parseHistoricalJson(source)
 
-    try {
-        const previousContent = canonicalTargetContent(previousBundle, localeId, {
-            legacy: previousLegacy,
-        })
-        const currentContent = canonicalTargetContent(currentBundle, localeId, {
-            legacy: currentLegacy,
-        })
-        const english =
-            sourceBundle === UNPARSEABLE
-                ? undefined
-                : canonicalSourceContent(sourceBundle, currentLegacy)
-        for (const [key, value] of currentContent) {
-            if (isDeepStrictEqual(previousContent.get(key), value)) continue
-            // A value copied from English, such as a brand name or a language's own name, took no
-            // translation work. A key English does not have is an orphan, which is not translation
-            // either.
-            if (english === undefined) return true
-            const englishValue = english.get(key)
-            if (englishValue !== undefined && englishValue !== value) return true
-        }
-        return false
-    } catch (error) {
-        const location = revision ? ` at revision '${revision}'` : ''
-        throw new Error(
-            `Could not compare historical JSON for locale '${localeId}'${location}: ${errorMessage(error)}`,
-            {
-                cause: error,
-            }
-        )
+    const previousContent = canonicalTargetContent(previousBundle)
+    const english = sourceBundle && canonicalSourceContent(sourceBundle)
+    for (const [key, value] of canonicalTargetContent(currentBundle)) {
+        if (previousContent.get(key) === value) continue
+        // A value copied from English, such as a brand name or a language's own name, took no
+        // translation work. A key English does not have is an orphan, which is not translation
+        // either.
+        if (english === undefined) return true
+        const englishValue = english.get(key)
+        if (englishValue !== undefined && englishValue !== value) return true
     }
-}
-
-// lexmit verify keeps every file valid from historyBaseline on, including the baseline itself, so
-// only its strict ancestors are legacy. The parent and child of one commit can fall on different
-// sides, which is why this is decided per revision. Every locale asks about the same commits, so
-// each answer is cached.
-export function legacyRevisionCheck(
-    baseline: string,
-    isAncestor: (ancestor: string, descendant: string) => boolean
-): IsLegacyRevision {
-    const cache = new Map<string, boolean>()
-    return (revision) => {
-        let legacy = cache.get(revision)
-        if (legacy === undefined) {
-            legacy = revision !== baseline && isAncestor(revision, baseline)
-            cache.set(revision, legacy)
-        }
-        return legacy
-    }
+    return false
 }
 
 // The config is read on the first comparison, not when the comparer is made, so a caller that
 // fails before comparing anything does not need a config file.
-export function localeCommitComparer({
-    readLocale,
-    isLegacy,
-}: { readLocale?: ReadLocale; isLegacy?: IsLegacyRevision } = {}) {
+export function localeCommitComparer({ readLocale }: { readLocale?: ReadLocale } = {}) {
     let read = readLocale
-    let legacyAt = isLegacy
     return (localeId: string, commit: GitHubCommit) => {
         read ??= gitLocaleReader(lexmitConfig().root, lexmitConfig().localeDir)
-        legacyAt ??= legacyRevisionCheck(
-            resolveHistoryBaseline({ cwd: lexmitConfig().root }).commit,
-            createGitAdapter({ cwd: lexmitConfig().root }).isAncestor
-        )
         const current = read(commit.sha, localeId)
         if (current === undefined) return false
         const parent = commit.parents[0]?.sha
         const previous = parent ? read(parent, localeId) : undefined
-        return localeJsonChanged(previous, current, localeId, commit.sha, {
-            previousLegacy: previous !== undefined && legacyAt(parent!),
-            currentLegacy: legacyAt(commit.sha),
-            source: read(commit.sha, SOURCE_LOCALE),
-        })
+        return localeJsonChanged(previous, current, read(commit.sha, SOURCE_LOCALE))
     }
 }
 

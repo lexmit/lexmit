@@ -63,6 +63,18 @@ function guard(fixture: Fixture) {
     return checkWriterOutput({ cwd: fixture.cwd, base: fixture.base, layout: FIXTURE_LAYOUT })
 }
 
+test('a base with a BOM is compared like any other', () => {
+    withRepo(({ cwd }) => {
+        const locale = join(cwd, LOCALE_DIR, 'de.json')
+        writeFileSync(locale, '\ufeff{"greet":"Hallo"}')
+        writeFileSync(join(cwd, 'README.md'), `\ufeff${README('old table')}`)
+        git(cwd, ['commit', '-qam', 'bom'])
+        writeFileSync(locale, serializeLocale({ greet: '? Hallo' }))
+        writeFileSync(join(cwd, 'README.md'), `\ufeff${README('new table')}`)
+        assert.deepEqual(guard({ cwd, base: 'HEAD' }).errors, [])
+    })
+})
+
 test('only derived paths are writer output', () => {
     assert.equal(classifyWriterPath('README.md', FIXTURE_LAYOUT), 'readme')
     assert.equal(classifyWriterPath(`${LOCALE_DIR}/de.json`, FIXTURE_LAYOUT), 'locale')

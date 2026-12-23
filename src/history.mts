@@ -4,7 +4,7 @@ import { parseTargetValue, TARGET_VALUE_KIND, type TargetValue } from './runtime
 import { CONFIG_FILE, lexmitConfig, loadConfig } from './config.mts'
 import { createGitAdapter, GitBlobDecodeError } from './git.mts'
 import { errorMessage } from './io.mts'
-import { readUnlinkedFile } from './files.mts'
+import { readUnlinkedFile, withoutBom } from './files.mts'
 import { findKeyConflict } from './json-keys.mts'
 import {
     acceptedPairExists,
@@ -308,8 +308,9 @@ function buildSnapshot(
     for (const [path, id] of blobPaths) {
         const localeId = localeIdFromPath(path)
         if (localeId === SOURCE_LOCALE) sourceSeen = true
-        const text = contents.get(id)
+        let text = contents.get(id)
         if (text === undefined) throw new Error('Missing blob ' + id + ' for ' + path)
+        if (!checkKeys && typeof text === 'string') text = withoutBom(text)
         const parsed = cache.parse(id, text)
         if (parsed.kind !== 'parsed') {
             snapshot.gaps.push({
