@@ -168,6 +168,9 @@ that no longer corresponds to a locale. Other files in `legend` are left alone.
 | `lexmit presentation --write` | Write the README table and images                       |
 | `lexmit serve --stdio`        | JSON interface on stdin/stdout for translator apps      |
 
+Before you put `lexmit verify --staged` in a hook, read
+[what it covers](docs/ownership.md#what---staged-covers).
+
 ## Terminal output
 
 `lexmit status` prints a baseline line followed by coverage for each locale. Piped or redirected
