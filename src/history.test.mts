@@ -1236,3 +1236,14 @@ test('git work scales with revisions, never with keys', () => {
         assert.ok(history.events.length >= 1)
     })
 })
+
+test('replay handles 130,000 changed strings in one commit', () => {
+    withRepo((dir) => {
+        const bundle = (text: string) =>
+            Object.fromEntries(Array.from({ length: 130_000 }, (_, index) => [`k${index}`, text]))
+        const en = bundle('A')
+        const baseline = commitLocales(dir, { en, de: bundle('X') }, 'baseline')
+        commitLocales(dir, { de: bundle('Y') }, 'every string')
+        assert.equal(analyze(dir, baseline).events.length, 130_000)
+    })
+})

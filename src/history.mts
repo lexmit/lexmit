@@ -669,7 +669,7 @@ export function analyzeCommittedHistory(options: HistoryOptions = {}): HistoryAn
         )
         const applied = applyEvents(state, transition)
         assertPendingLineage(snapshots[index]!, state)
-        events.push(...applied)
+        for (const event of applied) events.push(event)
     }
 
     return {
