@@ -171,3 +171,21 @@ test('on Windows Git is found only in absolute PATH folders', () => {
     }
     assert.equal(gitExecutable('win32', 'C:\\Locked;D:\\Git', locked), 'D:\\Git\\git.exe')
 })
+
+test('Git reads more than 64 MiB of blob data in one batch', (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'lexmit-i18n-git-large-'))
+    t.after(() => rmSync(cwd, { recursive: true, force: true }))
+    git(cwd, ['init', '-q'])
+    const ids = ['a', 'b'].map((letter) =>
+        execFileSync('git', ['hash-object', '-w', '--stdin'], {
+            cwd,
+            input: Buffer.alloc(33 * 1024 * 1024, letter),
+            encoding: 'utf8',
+        }).trim()
+    )
+    const blobs = createGitAdapter({ cwd }).readBlobs(ids)
+    assert.deepEqual(
+        ids.map((id) => blobs.get(id)!.length),
+        [33 * 1024 * 1024, 33 * 1024 * 1024]
+    )
+})

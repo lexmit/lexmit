@@ -114,6 +114,7 @@ export type HistorySummary = {
 }
 
 const SOURCE_LOCALE = 'en'
+const BLOBS_PER_READ = 64
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 export const HISTORY_UNAVAILABLE = Object.freeze({
@@ -285,6 +286,11 @@ function createBundleCache(counters: { bundleParses: number }) {
         targets(id: string, flat: Record<string, string>, label: string) {
             if (!targets.has(id)) targets.set(id, parseTargets(flat, label))
             return targets.get(id)!
+        },
+        keepOnly(ids: ReadonlySet<string>) {
+            for (const known of [syntax, flats, targets]) {
+                for (const id of known.keys()) if (!ids.has(id)) known.delete(id)
+            }
         },
     }
 }
@@ -596,36 +602,38 @@ export function describeHistoryAvailability(options: HistoryOptions = {}) {
     }
 }
 
-function loadSnapshots(
+// Yield snapshots oldest first. Cache only the current batch of blobs.
+function* loadSnapshots(
     git: HistoryGit,
     revisions: string[],
     localeDir: string,
     cache: ReturnType<typeof createBundleCache>,
-    localeId?: string,
-    atBaseline = <T,>(step: () => T) => step()
+    localeId?: string
 ) {
-    const blobPathsByRevision = git.treesAtRevisions
+    const trees = git.treesAtRevisions
         ? [...git.treesAtRevisions(revisions, localeDir)]
         : revisions.map((revision): [string, Map<string, string>] => [
               revision,
               git.treeBlobs(revision, localeDir),
           ])
-    const wanted = new Set<string>()
-    for (const [, paths] of blobPathsByRevision) {
-        for (const [path, id] of paths) {
-            if (isLocalePath(path, localeDir, localeId)) wanted.add(id)
-            else paths.delete(path)
+    let contents = new Map<string, string | GitBlobDecodeError>()
+    for (let start = 0, end = 0; start < trees.length; start = end) {
+        const wanted = new Set<string>()
+        while (end < trees.length && wanted.size < BLOBS_PER_READ) {
+            const [, paths] = trees[end++]!
+            for (const [path, id] of paths) {
+                if (isLocalePath(path, localeDir, localeId)) wanted.add(id)
+                else paths.delete(path)
+            }
+        }
+        const missing = [...wanted].filter((id) => !contents.has(id))
+        const read = git.readBlobObservations?.(missing) ?? git.readBlobs(missing)
+        contents = new Map([...contents, ...read].filter(([id]) => wanted.has(id)))
+        cache.keepOnly(wanted)
+        for (const [revision, paths] of trees.slice(start, end)) {
+            yield buildSnapshot(revision, paths, contents, cache)
         }
     }
-    const contents = git.readBlobObservations
-        ? git.readBlobObservations([...wanted])
-        : git.readBlobs([...wanted])
-    // The baseline is built first, so a blob it shares with later revisions fails there.
-    return blobPathsByRevision.map(([revision, blobPaths], index) =>
-        index === 0
-            ? atBaseline(() => buildSnapshot(revision, blobPaths, contents, cache))
-            : buildSnapshot(revision, blobPaths, contents, cache)
-    )
 }
 
 function assertPendingLineage(snapshot: HistorySnapshot, state: HistoryState) {
@@ -652,24 +660,25 @@ export function analyzeCommittedHistory(options: HistoryOptions = {}): HistoryAn
     const counters = { bundleParses: 0 }
     const cache = createBundleCache(counters)
     const revisions = [baseline, ...git.firstParentRevisions(baseline, head, localeDir)]
-    const snapshots = loadSnapshots(git, revisions, localeDir, cache, options.localeId, atBaseline)
-
-    // Historical scaffolds can quote superseded English between a source commit and bot repair.
-    atBaseline(() => assertReadableSnapshot(snapshots[0]!))
-    assertReadableSnapshot(snapshots[snapshots.length - 1]!)
-    const state = applyBaseline(createHistoryState(), snapshots[0]!, baseline)
-    atBaseline(() => assertPendingLineage(snapshots[0]!, state))
+    const snapshots = loadSnapshots(git, revisions, localeDir, cache, options.localeId)
+    const state = createHistoryState()
     const events: HistoryEvent[] = []
-    for (let index = 1; index < snapshots.length; index += 1) {
-        applyEvidenceGaps(state, snapshots[index - 1]!, snapshots[index]!)
-        const transition = analyzeTransition(
-            snapshots[index - 1]!,
-            snapshots[index]!,
-            snapshots[index]!.revision
-        )
-        const applied = applyEvents(state, transition)
-        assertPendingLineage(snapshots[index]!, state)
-        events.push(...applied)
+    // Historical scaffolds can quote superseded English between a source commit and bot repair.
+    let snapshot = atBaseline(() => {
+        const first = assertReadableSnapshot(snapshots.next().value!)
+        applyBaseline(state, first, baseline)
+        assertPendingLineage(first, state)
+        return first
+    })
+    const gaps = [...snapshot.gaps]
+    for (const next of snapshots) {
+        if (next.revision === revisions.at(-1)) assertReadableSnapshot(next)
+        applyEvidenceGaps(state, snapshot, next)
+        const applied = applyEvents(state, analyzeTransition(snapshot, next, next.revision))
+        assertPendingLineage(next, state)
+        for (const event of applied) events.push(event)
+        for (const gap of next.gaps) gaps.push(gap)
+        snapshot = next
     }
 
     return {
@@ -677,8 +686,8 @@ export function analyzeCommittedHistory(options: HistoryOptions = {}): HistoryAn
         ...(origin === undefined ? {} : { baselineOrigin: origin }),
         revision: head,
         revisions,
-        snapshot: { ...snapshots[snapshots.length - 1]!, revision: head },
-        gaps: snapshots.flatMap((snapshot) => snapshot.gaps),
+        snapshot: { ...snapshot, revision: head },
+        gaps,
         state,
         events,
         committedEvents: events,

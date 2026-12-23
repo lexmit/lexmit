@@ -801,3 +801,10 @@ test('translator credits are written into a folder that does not exist yet', () 
         rmSync(directory, { recursive: true, force: true })
     }
 })
+
+test('credits work when a locale file exceeds the default output buffer', async () => {
+    const target = JSON.stringify({ key: 'x'.repeat(1024 * 1024) })
+    await withTemporaryHistory([{ source: 'A', target, author: 'Anna' }], async (fixture) => {
+        assert.deepEqual(await fixture.collect(), { de: ['Anna'] })
+    })
+})

@@ -590,3 +590,16 @@ test('init refuses a linked locale folder before reading it', async () => {
         rmSync(outside, { recursive: true, force: true })
     }
 })
+
+test('init works when the tracked file list exceeds the default output buffer', async () => {
+    await withRepo(BASIC, async (cwd) => {
+        const blob = git(cwd, ['hash-object', '-w', 'locales/en.json']).trim()
+        const entries = Array.from(
+            { length: 6000 },
+            (_, index) => `100644 ${blob}\t${'folder/'.repeat(25)}${index}.txt\n`
+        )
+        execFileSync('git', ['update-index', '--index-info'], { cwd, input: entries.join('') })
+        const result = await init(cwd, ['--no-prompt', '--dry-run'])
+        assert.equal(result.status, 0, result.stderr)
+    })
+})

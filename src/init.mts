@@ -150,6 +150,7 @@ function git(cwd: string, args: string[]) {
         cwd,
         encoding: 'utf8',
         env: gitEnv(),
+        maxBuffer: Infinity,
         stdio: ['ignore', 'pipe', 'pipe'],
     })
 }

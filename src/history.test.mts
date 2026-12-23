@@ -1236,3 +1236,50 @@ test('git work scales with revisions, never with keys', () => {
         assert.ok(history.events.length >= 1)
     })
 })
+
+test('replay reads blobs in batches and restores the original translation', () => {
+    withRepo((dir) => {
+        const baseline = commitLocales(dir, { en: { a: 'A' }, de: { a: 'X0' } }, 'baseline')
+        const edits = Array.from({ length: 150 }, (_, index) => {
+            const text = JSON.stringify({ a: `X${(index + 1) % 150}` }, null, 4)
+            return [
+                'commit refs/heads/main',
+                'committer Test <history@example.test> 1700000000 +0000',
+                'data 0',
+                index === 0 ? `from ${baseline}` : '',
+                `M 100644 inline ${LOCALE_DIR}/de.json`,
+                `data ${text.length}`,
+                text,
+                '',
+            ].join('\n')
+        })
+        execFileSync('git', ['fast-import', '--quiet'], { cwd: dir, input: edits.join('') })
+
+        const adapter = createGitAdapter({ cwd: dir })
+        const reads: number[] = []
+        const read = adapter.readBlobObservations.bind(adapter)
+        adapter.readBlobObservations = (ids) => {
+            reads.push(ids.length)
+            return read(ids)
+        }
+        const history = analyze(dir, baseline, { git: adapter })
+        assert.equal(history.events.length, 150)
+        assert.equal(history.snapshot.locales.get('de')!.targets.get('a')!.kind, 'accepted')
+        assert.equal(history.state.entries.get(entryId('de', 'a'))!.checkpoint!.targetText, 'X0')
+        // Load English once, then X0 through X149, then X0 again.
+        assert.equal(history.stats.blobLoads, 152)
+        assert.equal(history.stats.bundleParses, 152)
+        assert.ok(Math.max(...reads) <= 64, `read ${reads.join(', ')} files at once`)
+    })
+})
+
+test('replay handles 130,000 changed strings in one commit', () => {
+    withRepo((dir) => {
+        const bundle = (text: string) =>
+            Object.fromEntries(Array.from({ length: 130_000 }, (_, index) => [`k${index}`, text]))
+        const en = bundle('A')
+        const baseline = commitLocales(dir, { en, de: bundle('X') }, 'baseline')
+        commitLocales(dir, { de: bundle('Y') }, 'every string')
+        assert.equal(analyze(dir, baseline).events.length, 130_000)
+    })
+})
