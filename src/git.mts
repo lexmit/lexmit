@@ -64,7 +64,16 @@ export function gitEnv(env: NodeJS.ProcessEnv = process.env) {
         const overrides = GIT_CONFIG.map(([key, value]) => `'${key}=${value}'`).join(' ')
         config.GIT_CONFIG_PARAMETERS = `${env.GIT_CONFIG_PARAMETERS} ${overrides}`
     }
-    return { ...env, ...config, GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1' }
+    return {
+        ...env,
+        ...config,
+        GIT_NO_REPLACE_OBJECTS: '1',
+        GIT_NO_LAZY_FETCH: '1',
+        // Git passes these to hooks. The first one makes the history lookup match no commits.
+        GIT_LITERAL_PATHSPECS: '0',
+        GIT_GLOB_PATHSPECS: '0',
+        GIT_ICASE_PATHSPECS: '0',
+    }
 }
 // On Windows, Bun 1.4.5 and Node's libuv check the child's working directory before PATH
 // for a bare program name. lexmit runs Git from the checkout, so a committed git.exe could
