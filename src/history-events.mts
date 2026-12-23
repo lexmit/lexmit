@@ -166,7 +166,7 @@ function canonicalTargetText(value: TargetValue | undefined) {
 
 function sameText(left: string | undefined, right: string | undefined) {
     if (left === undefined || right === undefined) return false
-    return normalize(left) === normalize(right)
+    return left === right || normalize(left) === normalize(right)
 }
 
 function localeKeys(snapshot: HistorySnapshot, localeId: string) {
@@ -340,6 +340,9 @@ export function analyzeTransition(
     const events: HistoryEvent[] = sourceEvents(previous, next, revision)
     const locales = new Set([...previous.locales.keys(), ...next.locales.keys()])
     for (const localeId of [...locales].sort()) {
+        // Replay reuses the target map for unchanged files.
+        if (previous.locales.get(localeId)?.targets === next.locales.get(localeId)?.targets)
+            continue
         const keys = new Set([...localeKeys(previous, localeId), ...localeKeys(next, localeId)])
         for (const key of [...keys].sort()) {
             const event = targetEvent(previous, next, localeId, key, revision)
