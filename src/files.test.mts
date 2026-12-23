@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
-import crypto from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { type TestContext } from 'node:test'
@@ -8,6 +7,7 @@ import {
     detectIndent,
     readUnlinkedFile,
     serializeLocale,
+    unchangedFiles,
     writeLocaleAtomically,
     writeSerializedFileAtomically,
 } from './files.mts'
@@ -127,16 +127,56 @@ test('temporary file creation failure leaves existing destination intact', (t) =
     assert.deepEqual(fs.readdirSync(directory), ['de.json'])
 })
 
-test('exclusive temporary creation preserves a colliding file and the destination', (t) => {
+test('a temporary file left by a dead process is removed after a wait', (t) => {
     const { directory, path } = fixture(t)
     fs.writeFileSync(path, 'original')
-    const temporary = join(directory, '.de.json.fixture.tmp')
-    fs.writeFileSync(temporary, 'existing temporary content')
-    t.mock.method(crypto, 'randomUUID', () => 'fixture')
-    assert.throws(() => writeSerializedFileAtomically(path, 'replacement'), { code: 'EEXIST' })
-    assert.equal(fs.readFileSync(path, 'utf8'), 'original')
-    assert.equal(fs.readFileSync(temporary, 'utf8'), 'existing temporary content')
-    assert.deepEqual(fs.readdirSync(directory).sort(), ['.de.json.fixture.tmp', 'de.json'])
+    fs.writeFileSync(join(directory, '.de.json.tmp'), 'left over')
+    let now = 0
+    t.mock.method(performance, 'now', () => (now += 1_000))
+    assert.equal(writeSerializedFileAtomically(path, 'replacement'), true)
+    assert.equal(fs.readFileSync(path, 'utf8'), 'replacement')
+    assert.deepEqual(fs.readdirSync(directory), ['de.json'])
+})
+
+test('a save waits while another process holds the temporary file', (t) => {
+    const { directory, path } = fixture(t)
+    fs.writeFileSync(path, 'original')
+    const temporary = join(directory, '.de.json.tmp')
+    fs.writeFileSync(temporary, 'theirs')
+    let waits = 0
+    t.mock.method(Atomics, 'wait', () => {
+        waits += 1
+        assert.equal(fs.readFileSync(path, 'utf8'), 'original')
+        // The other process finishes its save.
+        if (waits === 3) fs.renameSync(temporary, path)
+        return 'timed-out'
+    })
+    const unchanged = unchangedFiles([path])
+    assert.throws(
+        () => writeSerializedFileAtomically(path, 'ours', () => unchanged(path)),
+        /de\.json changed before it could be saved\./
+    )
+    assert.equal(waits, 3)
+    assert.equal(fs.readFileSync(path, 'utf8'), 'theirs')
+    assert.deepEqual(fs.readdirSync(directory), ['de.json'])
+})
+
+test('unchangedFiles notices edited, created and deleted files', (t) => {
+    const { directory, path } = fixture(t)
+    const other = join(directory, 'en.json')
+    fs.writeFileSync(path, 'a')
+    const unchanged = unchangedFiles([path, other])
+    unchanged(path, other)
+
+    fs.writeFileSync(path, 'b')
+    assert.throws(() => unchanged(path), /de\.json changed/)
+    fs.rmSync(path)
+    assert.throws(() => unchanged(path), /de\.json changed/)
+    fs.writeFileSync(path, 'a')
+    unchanged(path, other)
+
+    fs.writeFileSync(other, '')
+    assert.throws(() => unchanged(path, other), /en\.json changed/)
 })
 
 test('the writer refuses a symbolic link, before writing and before the rename', (t) => {

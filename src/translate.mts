@@ -1,9 +1,17 @@
-import { errorMessage, withPrompt, type Ask, type CliIO, type CliOutput } from './io.mts'
+import {
+    errorMessage,
+    keepPipedOrder,
+    unsavedAnswer,
+    withPrompt,
+    type Ask,
+    type CliIO,
+    type CliOutput,
+} from './io.mts'
 import type { LocaleIssue, LocaleInspection } from './current.mts'
 import type { Inspection } from './inspection.mts'
 import type { BaselineReport, HistoryOptions, HistorySummary } from './history.mts'
 import { existsSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { parseTargetValue, TARGET_VALUE_KIND, UNTRANSLATED_PREFIX } from './runtime.mts'
 import { inspectTranslationBundle, isMechanicalSyncDebt, planFilledLocale } from './current.mts'
 import {
@@ -11,10 +19,11 @@ import {
     pairDecision,
     planTranslation,
     translationUnits,
+    unitKeys,
     type DraftProblem,
     type TranslationUnit,
 } from './translation-work.mts'
-import { displayPath, writeLocaleAtomically } from './files.mts'
+import { displayPath, unchangedFiles, writeLocaleAtomically } from './files.mts'
 import { buildStatusSummaries, deriveTargetStatus, presentationPercentage } from './summaries.mts'
 import {
     createSemanticStyles,
@@ -461,6 +470,7 @@ async function promptTranslation({
         stdout.write(
             `\nInvalid translation:\n${problems.join('\n')}\n\nEnter the translation again, or press Enter to skip:\n`
         )
+        keepPipedOrder(ask, 'The translation is invalid.')
     }
 }
 
@@ -500,6 +510,7 @@ async function promptPair(
         stdout.write(
             '\nSingular/plural translations must be completed together.\n\nRe-enter both translations or skip both.\n\n'
         )
+        keepPipedOrder(ask, 'Only one form was given.')
     }
 }
 
@@ -538,6 +549,43 @@ function formatInteractiveStatus(localeName: string, locale: LocaleInspection) {
     const percentage = formatPercentage(locale.translatedCount, locale.totalCount)
     const missingLabel = locale.missingKeys.length === 1 ? 'missing key' : 'missing keys'
     return `${localeName} (${locale.id})\n\n${locale.translatedCount}/${locale.totalCount} translated - ${percentage}\n${locale.missingKeys.length} ${missingLabel}`
+}
+
+function reloadTranslation({
+    locale,
+    localePath,
+}: Pick<TranslationSession, 'locale' | 'localePath'>) {
+    const now = translationPreflight(locale.id, dirname(localePath), false)
+    // The session adds the command name to every error.
+    if (!now.ok) throw new Error(now.message.replace(/^lexmit translate: /u, ''))
+    return now
+}
+
+// The files can change while a prompt is open, so the answer is planned from what they hold now. It
+// is saved only if its keys are still untranslated and their English is what the prompt showed.
+function saveTranslation(
+    shown: Omit<TranslationSession, 'stdout'>,
+    unit: TranslationUnit,
+    answers: Record<string, string>
+) {
+    const { localePath } = shown
+    const files = [resolve(dirname(localePath), `${SOURCE_LOCALE}.json`), localePath]
+    const unchanged = unchangedFiles(files)
+    const now = reloadTranslation(shown)
+    for (const key of Object.keys(answers)) {
+        if (now.inspection.sourceStrings[key] !== shown.inspection.sourceStrings[key]) {
+            throw new Error(`The English for '${key}' changed.`)
+        }
+        if (!now.locale.missingKeys.includes(key)) {
+            throw new Error(`'${key}' was translated in the meantime.`)
+        }
+    }
+    const plan = planTranslation(now.inspection, now.locale, unit, answers)
+    if (plan.kind === 'rejected') throw new Error(validationErrors(plan))
+    // The prompts validated every answer, so anything other than a write is a bug.
+    if (plan.kind !== 'write') throw new Error(`Unexpected translation plan '${plan.kind}'`)
+    writeLocaleAtomically(localePath, plan.bundle, () => unchanged(...files))
+    return plan.next
 }
 
 async function translateLocaleSession({
@@ -579,20 +627,35 @@ async function translateLocaleSession({
     }
 
     for (const unit of units) {
-        const completed = await promptUnit(unit, context)
+        // Show what the files hold now.
+        const fresh = reloadTranslation({ locale, localePath })
+        current = fresh.locale
+        const missing = (key: string) => fresh.locale.missingKeys.includes(key)
+        const keys = unitKeys(unit)
+        const english = fresh.inspection.sourceStrings
+        if (keys.some((key) => english[key] !== inspection.sourceStrings[key])) {
+            keepPipedOrder(ask, `The English for '${keys.join("', '")}' changed.`)
+        }
+        // Keys translated or removed meanwhile need no answer. A single form whose counterpart is
+        // gone has become a pair, which the next run asks for.
+        const counterpart = unit.kind === 'single' ? unit.counterpart : undefined
+        if (!keys.every(missing) || (counterpart !== undefined && missing(counterpart))) {
+            keepPipedOrder(ask, `'${keys.join("', '")}' changed.`)
+            continue
+        }
+        const completed = await promptUnit(unit, { ...context, ...fresh })
         if (completed === null) {
             skipped += 1
             stdout.write('\n')
             continue
         }
 
-        const plan = planTranslation(inspection, current, unit, Object.fromEntries(completed))
-        if (plan.kind === 'rejected') throw new Error(validationErrors(plan))
-        // The prompts validated every answer, so anything other than a write is a bug.
-        if (plan.kind !== 'write') throw new Error(`Unexpected translation plan '${plan.kind}'`)
-
-        writeLocaleAtomically(localePath, plan.bundle)
-        current = plan.next
+        const answers = Object.fromEntries(completed)
+        try {
+            current = saveTranslation(fresh, unit, answers)
+        } catch (error) {
+            throw unsavedAnswer(error, `lexmit translate ${locale.id}`, answers)
+        }
         saved += 1
         stdout.write('\nSaved\n\n')
     }
@@ -662,6 +725,9 @@ function runScaffoldI18n(
         return 2
     }
 
+    const localePath = resolve(i18nDir, `${localeId}.json`)
+    const files = [resolve(i18nDir, `${SOURCE_LOCALE}.json`), localePath]
+    const unchanged = unchangedFiles(files)
     let inspection
     try {
         inspection = inspectLocales(i18nDir)
@@ -674,7 +740,6 @@ function runScaffoldI18n(
         return 1
     }
 
-    const localePath = resolve(i18nDir, `${localeId}.json`)
     const localeExists = existsSync(localePath)
     const create = command === '--create'
     if (create && localeExists) {
@@ -717,7 +782,7 @@ function runScaffoldI18n(
 
     let changed
     try {
-        changed = writeLocaleAtomically(localePath, ordered)
+        changed = writeLocaleAtomically(localePath, ordered, () => unchanged(...files))
     } catch (error) {
         stderr.write(`lexmit ${command.slice(2)}: ${errorMessage(error)}\n`)
         return 1
@@ -895,7 +960,7 @@ export function translationPreflight(
 
     let inspection
     try {
-        inspection = inspectLocales(i18nDir)
+        inspection = inspectLocales(i18nDir, localeId)
     } catch (error) {
         const message = `lexmit translate: ${errorMessage(error)}`
         return { ok: false, code: 'inspection-failed', message, exitCode: 1 }

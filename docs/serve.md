@@ -154,6 +154,7 @@ immediately before the atomic file replacement. If the destination already conta
 bytes, the writer can report success without that final check or a rename. The resulting snapshot
 uses the last checked `HEAD`, config, and English, plus the planned target bytes.
 
-Concurrent writers can still race between the last check and the rename. A filesystem or config
-failure during the final check can produce a reply with code `error`. A save updates the locale in
-the worktree. Stage and commit it separately to record the decision in [Git history](ownership.md).
+Concurrent lexmit processes save one at a time. An editor or Git can still write between the last
+check and the rename. A filesystem or config failure during the final check can produce a reply
+with code `error`. A save updates the locale in the worktree. Stage and commit it separately to
+record the decision in [Git history](ownership.md).

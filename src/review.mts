@@ -1,4 +1,12 @@
-import { errorMessage, withPrompt, type Ask, type CliIO, type CliOutput } from './io.mts'
+import {
+    errorMessage,
+    keepPipedOrder,
+    unsavedAnswer,
+    withPrompt,
+    type Ask,
+    type CliIO,
+    type CliOutput,
+} from './io.mts'
 import type { LocaleIssue } from './current.mts'
 import type { LocaleBundle } from './files.mts'
 import type { HistoryAnalysis, HistoryOptions } from './history.mts'
@@ -15,12 +23,14 @@ import {
     TARGET_VALUE_KIND,
 } from './runtime.mts'
 import { draftProblems, placeholderNames, type DraftProblem } from './translation-work.mts'
-import { displayPath, setOwn, writeLocaleAtomically } from './files.mts'
+import { displayPath, setOwn, unchangedFiles, writeLocaleAtomically } from './files.mts'
+import { createGitAdapter } from './git.mts'
 import { createSemanticStyles, detectCliCapabilities, renderPlaceholderText } from './terminal.mts'
 import { isMechanicalSyncDebt } from './current.mts'
 import {
     analyzeCommittedHistory,
     analyzeRepairableProspective,
+    clearDerivedBaselines,
     EFFECTIVE_STATE,
     I18nHistoryUnavailableError,
     summarizeHistory,
@@ -50,7 +60,7 @@ type Review = ReturnType<typeof prepareI18nReview>
 type ReviewSession = Pick<Review, 'localePath' | 'candidates'> & {
     locale: Pick<Review['locale'], 'id' | 'bundle'>
 }
-type ReviewWriter = (path: string, bundle: LocaleBundle) => unknown
+type ReviewWriter = (path: string, bundle: LocaleBundle, beforeReplace?: () => void) => unknown
 type ReviewOptions = HistoryOptions &
     CliIO & { i18nDir?: string; ask?: Ask; stdin?: NodeJS.ReadableStream; write?: ReviewWriter }
 
@@ -425,13 +435,15 @@ export function prepareI18nReview(
         throw new I18nReviewValidationError(lines, locale.issues)
     }
 
-    const committedHistory = analyzeCommittedHistory({
-        cwd,
-        baseline: options.baseline,
-        localeDir,
-        revision: options.revision,
-        localeId: options.localeId,
-    })
+    const committedHistory =
+        options.history ??
+        analyzeCommittedHistory({
+            cwd,
+            baseline: options.baseline,
+            localeDir,
+            revision: options.revision,
+            localeId: options.localeId,
+        })
     const history = analyzeRepairableProspective(
         committedHistory,
         workingTreeSnapshot(cwd, localeDir, options.localeId)
@@ -501,9 +513,11 @@ async function promptAction(candidate: Candidate, ask: Ask, stdout: CliOutput) {
                         : '') +
                     '\n\n'
             )
+            keepPipedOrder(ask, 'Keep is unavailable.')
             continue
         }
         stdout.write('Choose Edit, Keep, or Skip.\n\n')
+        keepPipedOrder(ask, `'${answer}' is not a choice.`)
     }
 }
 
@@ -522,16 +536,57 @@ async function promptEditedTarget(
         stdout.write(
             `\nInvalid target:\n  ${problems.join('\n  ')}\n\nEnter the target again, or press Enter to skip:\n`
         )
+        keepPipedOrder(ask, 'The target is invalid.')
     }
+}
+
+type ReviewAction = Parameters<typeof planReviewAction>[2]
+type SaveReview = { localePath: string; reload: () => ReviewSession; write: ReviewWriter }
+
+// The files and history can change while a prompt is open, so the decision is planned from what they
+// hold now. It is saved only if the texts the prompt showed are still current.
+function saveReview(
+    { localePath, reload, write }: SaveReview,
+    shown: Candidate,
+    action: ReviewAction,
+    editedTarget: string | undefined
+) {
+    const now = reload()
+    const candidate = now.candidates.find(({ key }) => key === shown.key)
+    if (
+        candidate?.currentSourceText !== shown.currentSourceText ||
+        candidate.currentTargetText !== shown.currentTargetText ||
+        candidate.lastAcceptedSourceText !== shown.lastAcceptedSourceText
+    ) {
+        throw new Error(`'${shown.key}' changed while it was being reviewed.`)
+    }
+    const plan = planReviewAction(
+        now.locale.bundle as LocaleBundle,
+        candidate,
+        action,
+        editedTarget
+    )
+    if (plan.kind === 'invalid') {
+        throw new I18nReviewValidationError(
+            plan.problems.map((problem) => formatReviewProblem(problem, candidate.locale))
+        )
+    }
+    if (plan.kind === 'write') write(localePath, plan.bundle)
 }
 
 export async function reviewLocaleSession({
     ask,
     review,
+    reload,
     stdout = process.stdout,
     env = process.env,
     write = writeLocaleAtomically,
-}: CliIO & { ask: Ask; review: ReviewSession; write?: ReviewWriter }) {
+}: CliIO & {
+    ask: Ask
+    review: ReviewSession
+    reload: () => ReviewSession
+    write?: ReviewWriter
+}) {
     const localeName = localeNativeName(review.locale.id)
     if (review.candidates.length === 0) {
         stdout.write(`${localeName} (${review.locale.id}): no translations need review.\n`)
@@ -542,7 +597,6 @@ export async function reviewLocaleSession({
         `${localeName} (${review.locale.id}): ${review.candidates.length} review-pending translation(s)\nPath: ${displayPath(review.localePath)}\n\nReview actions record your decision; they do not prove linguistic correctness.\nPress Ctrl+C to cancel.\n\n`
     )
     const counts = { edited: 0, kept: 0, skipped: 0 }
-    let bundle = review.locale.bundle as LocaleBundle
     const englishName = localeEnglishName(review.locale.id)
     const styles = createSemanticStyles(detectCliCapabilities({ stdout, env }).color)
 
@@ -555,7 +609,16 @@ export async function reviewLocaleSession({
     }
 
     try {
-        for (const [index, candidate] of review.candidates.entries()) {
+        for (const [index, listed] of review.candidates.entries()) {
+            // Show what the files hold now. An entry settled meanwhile needs no decision.
+            const candidate = reload().candidates.find(({ key }) => key === listed.key)
+            if (
+                candidate?.currentSourceText !== listed.currentSourceText ||
+                candidate.currentTargetText !== listed.currentTargetText
+            ) {
+                keepPipedOrder(ask, `'${listed.key}' changed.`)
+            }
+            if (!candidate) continue
             stdout.write(
                 `${formatCandidate(candidate, index + 1, review.candidates.length, styles)}\n\n`
             )
@@ -567,20 +630,22 @@ export async function reviewLocaleSession({
                 else editedTarget = answer
             }
 
-            const plan = planReviewAction(bundle, candidate, action, editedTarget)
-            if (plan.kind === 'skip') {
+            if (action === REVIEW_ACTION.SKIP) {
                 counts.skipped += 1
                 stdout.write('\nSkipped\n\n')
                 continue
             }
-            if (plan.kind === 'invalid') {
-                throw new I18nReviewValidationError(
-                    plan.problems.map((problem) => formatReviewProblem(problem, candidate.locale))
+            try {
+                saveReview(
+                    { localePath: review.localePath, reload, write },
+                    candidate,
+                    action,
+                    editedTarget
                 )
+            } catch (error) {
+                const answers = editedTarget === undefined ? {} : { [candidate.key]: editedTarget }
+                throw unsavedAnswer(error, `lexmit review ${review.locale.id}`, answers)
             }
-
-            write(review.localePath, plan.bundle)
-            bundle = plan.bundle
             counts[action === REVIEW_ACTION.EDIT ? 'edited' : 'kept'] += 1
             stdout.write('\nSaved\n\n')
         }
@@ -593,7 +658,10 @@ export async function reviewLocaleSession({
     return counts
 }
 
-async function runSession(review: Review, options: ReviewOptions) {
+async function runSession(
+    review: Review,
+    options: ReviewOptions & { reload: () => ReviewSession }
+) {
     if (options.ask) {
         return reviewLocaleSession({
             ask: options.ask,
@@ -601,6 +669,7 @@ async function runSession(review: Review, options: ReviewOptions) {
             stdout: options.stdout,
             env: options.env,
             write: options.write,
+            reload: options.reload,
         })
     }
 
@@ -611,6 +680,7 @@ async function runSession(review: Review, options: ReviewOptions) {
             stdout: options.stdout,
             env: options.env,
             write: options.write,
+            reload: options.reload,
         })
     )
 }
@@ -658,14 +728,34 @@ export async function runI18nReview(
     }
 
     try {
-        const review = prepareI18nReview({
-            ...historyOptions,
-            cwd,
-            i18nDir,
-            localeDir,
-            localeId,
+        const files = [SOURCE_LOCALE, localeId].map((id) => resolve(i18nDir, `${id}.json`))
+        const git = createGitAdapter({ cwd })
+        const head = () => git.resolveRevision(historyOptions.revision ?? 'HEAD')
+        let unchanged: ReturnType<typeof unchangedFiles>
+        let history: HistoryAnalysis | undefined
+        // Committed history depends only on the commit, and replaying it takes most of the time.
+        const reload = () => {
+            if (history && history.revision !== head()) {
+                history = undefined
+                clearDerivedBaselines()
+            }
+            unchanged = unchangedFiles(files)
+            const options = { ...historyOptions, cwd, i18nDir, localeDir, localeId, history }
+            const review = prepareI18nReview(options)
+            history = review.committedHistory
+            return review
+        }
+        await runSession(reload(), {
+            ask,
+            stdin,
+            stdout,
+            write: (path, bundle) =>
+                write(path, bundle, () => {
+                    if (head() !== history?.revision) throw new Error('HEAD moved before the save.')
+                    unchanged(...files)
+                }),
+            reload,
         })
-        await runSession(review, { ask, stdin, stdout, write })
         return 0
     } catch (error) {
         stderr.write(`lexmit review: ${errorMessage(error)}\n`)

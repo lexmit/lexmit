@@ -12,6 +12,7 @@ import { buildOrderedLocale, inspectSourceBundle, inspectTranslationBundle } fro
 import {
     localeIndent,
     serializeLocale,
+    unchangedFiles,
     writeSerializedFileAtomically,
     type LocaleBundle,
 } from './files.mts'
@@ -49,7 +50,7 @@ export type SyncResult = {
     written: string[]
     finalHistory: HistoryAnalysis
 }
-type Write = (path: string, serialized: string) => boolean | void
+type Write = (path: string, serialized: string, beforeReplace?: () => void) => boolean | void
 type InspectedLocales = { locales: Pick<Inspection['locales'][number], 'id' | 'issues'>[] }
 export type SyncOptions = HistoryOptions & CliIO & { i18nDir?: string; write?: Write }
 
@@ -284,12 +285,13 @@ function prepareWrites(plan: SyncPlan, i18nDir: string): SyncWrite[] {
 
 export function applySyncWrites(
     writes: Pick<SyncWrite, 'id' | 'path' | 'serialized' | 'changed'>[],
-    write: Write = writeSerializedFileAtomically
+    write: Write = writeSerializedFileAtomically,
+    unchanged?: (path: string) => void
 ) {
     const written: string[] = []
     for (const file of writes) {
         if (!file.changed) continue
-        const replaced = write(file.path, file.serialized)
+        const replaced = write(file.path, file.serialized, () => unchanged?.(file.path))
         if (replaced !== false) written.push(file.id)
     }
     return written
@@ -317,6 +319,9 @@ export function synchronizeI18n(options: SyncOptions = {}): SyncResult {
     const i18nDir = options.i18nDir ?? resolve(cwd, localeDir)
     const { localeId } = options
     if (localeId !== undefined) syncTarget(i18nDir, localeId)
+    const source = resolve(i18nDir, `${SOURCE_LOCALE}.json`)
+    const files = readdirSync(i18nDir).filter((file) => file.endsWith('.json'))
+    const unchanged = unchangedFiles(files.map((file) => resolve(i18nDir, file)))
     const inspection = inspectLocales(i18nDir, localeId)
     if (inspection.sourceErrors.length > 0) {
         throw new I18nSyncValidationError(inspection.sourceErrors)
@@ -340,7 +345,7 @@ export function synchronizeI18n(options: SyncOptions = {}): SyncResult {
     validatePlannedBundles(plan)
     const finalHistory = validateAuthoritativePlan(committedHistory, plan)
     const writes = prepareWrites(plan, i18nDir)
-    const written = applySyncWrites(writes, options.write)
+    const written = applySyncWrites(writes, options.write, (path) => unchanged(source, path))
     return { plan, writes, written, finalHistory }
 }
 

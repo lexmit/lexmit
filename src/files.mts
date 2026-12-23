@@ -1,4 +1,3 @@
-import crypto from 'node:crypto'
 import fs from 'node:fs'
 import { basename, dirname, relative, resolve } from 'node:path'
 
@@ -74,8 +73,34 @@ export function localeIndent(filePath: string) {
     return detectIndent(readUnlinkedFile(template).toString('utf8'))
 }
 
-// fs and crypto are called through their module objects so files.test.mts can replace
-// single methods. Named imports bind at load time and would keep the real functions.
+const ABANDONED_MS = 5_000
+
+// The temporary file's name is fixed and creating it fails if it exists, so it also locks out other
+// lexmit processes until the rename. A save takes milliseconds. A temporary file that stays for
+// seconds was left by a process that died, and is removed.
+function createTemporary(path: string, serialized: string) {
+    let seen = ''
+    let since = 0
+    while (true) {
+        try {
+            fs.writeFileSync(path, serialized, { encoding: 'utf8', flag: 'wx' })
+            return
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        }
+        const stat = fs.lstatSync(path, { throwIfNoEntry: false })
+        const found = `${stat?.ino} ${stat?.mtimeMs}`
+        if (found !== seen) {
+            seen = found
+            since = performance.now()
+        }
+        if (performance.now() - since > ABANDONED_MS) fs.rmSync(path, { force: true })
+        else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5)
+    }
+}
+
+// fs is called through its module object so files.test.mts can replace single methods. Named
+// imports bind at load time and would keep the real functions.
 // beforeReplace runs after the temporary file is written and right before the rename. If it
 // throws, the temporary file is removed and the target is left as it is.
 export function writeSerializedFileAtomically(
@@ -90,11 +115,8 @@ export function writeSerializedFileAtomically(
     refuseLink(filePath)
     if (fs.existsSync(filePath) && fs.readFileSync(filePath, 'utf8') === serialized) return false
 
-    const temporaryPath = resolve(
-        dirname(filePath),
-        `.${basename(filePath)}.${crypto.randomUUID()}.tmp`
-    )
-    fs.writeFileSync(temporaryPath, serialized, { encoding: 'utf8', flag: 'wx' })
+    const temporaryPath = resolve(dirname(filePath), `.${basename(filePath)}.tmp`)
+    createTemporary(temporaryPath, serialized)
 
     if (beforeReplace) {
         try {
@@ -133,6 +155,33 @@ export function writeSerializedFileAtomically(
     return true
 }
 
-export function writeLocaleAtomically(filePath: string, locale: LocaleBundle): boolean {
-    return writeSerializedFileAtomically(filePath, serializeLocale(locale, localeIndent(filePath)))
+export function writeLocaleAtomically(
+    filePath: string,
+    locale: LocaleBundle,
+    beforeReplace?: () => void
+): boolean {
+    const serialized = serializeLocale(locale, localeIndent(filePath))
+    return writeSerializedFileAtomically(filePath, serialized, beforeReplace)
+}
+
+// Call this before planning a write from the files, and the returned check in beforeReplace. It
+// throws if one of them was edited, created or deleted in between.
+export function unchangedFiles(paths: string[]) {
+    const read = (path: string) => {
+        try {
+            return readUnlinkedFile(path)
+        } catch {
+            // Planning reads the same file and reports the problem.
+            return undefined
+        }
+    }
+    const before = new Map(paths.map((path) => [path, read(path)]))
+    return (...checked: string[]) => {
+        for (const path of checked) {
+            const was = before.get(path)
+            const now = read(path)
+            if (was === now || (was && now?.equals(was))) continue
+            throw new Error(`${displayPath(path)} changed before it could be saved.`)
+        }
+    }
 }

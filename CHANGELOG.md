@@ -14,6 +14,8 @@ GitHub Release notes, so entries are written for someone upgrading.
 - Fixed sync failing when English returns to an accepted wording.
 - Fixed verify passing locale files that sync rejects.
 - Fixed credits failing on bad values repaired in a later commit.
+- Fixed translate, review, sync and fill overwriting newer edits.
+- Fixed translate and review dropping piped answers.
 
 ## 0.5.0
 

@@ -107,7 +107,7 @@ export function pairDecision(single: string | null, plural: string | null): Pair
     return 'incomplete'
 }
 
-function unitKeys(unit: TranslationUnit) {
+export function unitKeys(unit: TranslationUnit) {
     return unit.kind === 'pair' ? [unit.single, unit.plural] : [unit.key]
 }
 
