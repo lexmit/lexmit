@@ -18,6 +18,8 @@ function translatorCommand(flag: string): Command {
 
 const COMMANDS: Record<string, Command> = {
     help: translatorCommand('--help'),
+    '--help': translatorCommand('--help'),
+    '-h': translatorCommand('--help'),
     '--version': (args) => {
         if (args.length > 0) {
             process.stderr.write('Usage: lexmit --version\n')
@@ -64,7 +66,7 @@ for (const stream of [process.stdout, process.stderr]) {
 }
 
 const [name = 'help', ...args] = process.argv.slice(2)
-const command = COMMANDS[name]
+const command = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined
 if (!command) {
     process.stderr.write(`lexmit: unknown command '${name}'. Run lexmit help for the list.\n`)
     process.exitCode = 2

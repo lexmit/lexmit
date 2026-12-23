@@ -698,7 +698,7 @@ function usageText() {
         '  lexmit presentation --check|--write      Check or write the README block and SVGs',
         '  lexmit contributors                      Refresh translator credits from GitHub',
         '  lexmit guard <base-revision>             Prove the writer changed only owned files',
-        '  lexmit tree-state                        Print a hash of the owned files',
+        '  lexmit tree-state                        Print a hash of each changed file',
     ].join('\n')
 }
 

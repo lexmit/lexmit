@@ -82,7 +82,9 @@ test('argument parsing covers every flag and rejects bad combinations', () => {
     })
     assert.deepEqual(parseInitArgs(['--help']), { help: true })
     assert.match((parseInitArgs(['--readme']) as { error: string }).error, /needs a value/u)
-    assert.match((parseInitArgs(['--bogus']) as { error: string }).error, /unknown option/u)
+    for (const option of ['--bogus', 'constructor']) {
+        assert.match((parseInitArgs([option]) as { error: string }).error, /unknown option/u)
+    }
     assert.match(
         (parseInitArgs(['--dry-run', '--dry-run']) as { error: string }).error,
         /more than once/u

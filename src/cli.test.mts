@@ -54,6 +54,22 @@ test('help leads with workflow grammar and grouped public commands', () => {
     assert.equal(stderr.value(), '')
 })
 
+test('help has the usual flags, and inherited object properties are not commands', () => {
+    const cli = fileURLToPath(new URL('./cli.mts', import.meta.url))
+    const run = (name: string) => {
+        const result = spawnSync(process.execPath, [cli, name], { encoding: 'utf8' })
+        return [result.status, result.stdout, result.stderr]
+    }
+    const help = run('help')
+    assert.equal(help[0], 0)
+    assert.deepEqual(run('--help'), help)
+    assert.deepEqual(run('-h'), help)
+    for (const name of ['constructor', '__proto__']) {
+        const error = `lexmit: unknown command '${name}'. Run lexmit help for the list.\n`
+        assert.deepEqual(run(name), [2, '', error])
+    }
+})
+
 test('check refuses the flags of commands that write', () => {
     const cli = fileURLToPath(new URL('./cli.mts', import.meta.url))
     const cwd = mkdtempSync(join(tmpdir(), 'lexmit-check-'))
