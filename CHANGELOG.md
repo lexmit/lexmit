@@ -9,6 +9,10 @@ GitHub Release notes, so entries are written for someone upgrading.
 
 - Bundled the CLI and runtime, reducing the npm package to six files.
 
+### Fixed
+
+- Fixed sync failing when English returns to an accepted wording.
+
 ## 0.5.0
 
 ### Changed

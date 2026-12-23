@@ -452,8 +452,16 @@ function recordPending(
 function recordSourceTriggeredDebt(state: HistoryState, event: SourceEvent) {
     for (const entry of state.byKey.get(event.key) ?? []) {
         if (!entry.checkpoint) continue
-        if (entry.pending) continue
         if (sameText(entry.checkpoint.sourceText, event.sourceText)) continue
+        // A Keep for newer English doesn't undo this text's acceptance for the older wording.
+        const returned =
+            entry.gapIds.size === 0 &&
+            acceptedPairCheckpoint(entry, event.sourceText, entry.checkpoint.targetText)
+        if (returned) {
+            entry.checkpoint = returned
+            continue
+        }
+        if (entry.pending) continue
         recordPending(
             entry,
             {
@@ -493,6 +501,14 @@ export function applyEvents(state: HistoryState, events: HistoryEvent[]): Histor
         }
         let event = originalEvent
         const entry = entryFor(state, event.locale, event.key)
+
+        // English may have changed and returned since, leaving a Review that no longer applies.
+        if (
+            event.previousKind === TARGET_VALUE_KIND.ACCEPTED &&
+            sameText(entry.checkpoint?.sourceText, event.previousSourceText)
+        ) {
+            entry.pending = null
+        }
 
         if (isMarkerMaterialization(entry, event)) {
             if (!entry.pending) recordPending(entry, event, PENDING_PROVENANCE.SOURCE_CHANGE)
