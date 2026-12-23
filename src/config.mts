@@ -34,12 +34,12 @@ const CONFIG_KEYS = [
 ] as const
 
 // The config sits at the Git repository root and commands may run from any directory below it.
-function findRepositoryRoot(start: string) {
+export function findRepositoryRoot(start: string, marker = CONFIG_FILE) {
     let dir = resolve(start)
-    while (!existsSync(join(dir, CONFIG_FILE))) {
+    while (!existsSync(join(dir, marker))) {
         const parent = dirname(dir)
         if (parent === dir) {
-            throw new Error(`${CONFIG_FILE} was not found in ${start} or any parent directory`)
+            throw new Error(`${marker} was not found in ${start} or any parent directory`)
         }
         dir = parent
     }

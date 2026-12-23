@@ -1841,7 +1841,7 @@ test('translation table renders compact deterministic coverage and contributors'
         '<!-- TRANSLATION_STATUS_END -->',
     ].join('\n')
     assert.match(
-        replaceTranslationTable(readme, table, FIXTURE_LAYOUT),
+        replaceTranslationTable(readme, table),
         /<div align="center">\n\n<!-- prettier-ignore -->\n\| Language \| Translation \| Contributors \|/
     )
 })

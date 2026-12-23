@@ -64,7 +64,16 @@ export function gitEnv(env: NodeJS.ProcessEnv = process.env) {
         const overrides = GIT_CONFIG.map(([key, value]) => `'${key}=${value}'`).join(' ')
         config.GIT_CONFIG_PARAMETERS = `${env.GIT_CONFIG_PARAMETERS} ${overrides}`
     }
-    return { ...env, ...config, GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1' }
+    return {
+        ...env,
+        ...config,
+        GIT_NO_REPLACE_OBJECTS: '1',
+        GIT_NO_LAZY_FETCH: '1',
+        // Git passes these to hooks. The first one makes the history lookup match no commits.
+        GIT_LITERAL_PATHSPECS: '0',
+        GIT_GLOB_PATHSPECS: '0',
+        GIT_ICASE_PATHSPECS: '0',
+    }
 }
 // On Windows, Bun 1.4.5 and Node's libuv check the child's working directory before PATH
 // for a bare program name. lexmit runs Git from the checkout, so a committed git.exe could
@@ -343,24 +352,33 @@ export function createGitAdapter({
             return trees
         },
 
-        // Stage entries other than 0 mean an unresolved conflict, which cannot describe one
-        // prospective tree, so they are reported rather than guessed at.
-        indexBlobs(path: string) {
-            const result = call(['ls-files', '--stage', '-z', '--', path])
+        // Against the empty tree, every file in the next commit appears as an addition.
+        // ls-files would also list files marked with git add -N, which Git won't commit.
+        indexBlobs(path: string, wanted: (path: string) => boolean) {
+            const emptyTree = call(['hash-object', '-t', 'tree', '--stdin'], { input: '' })
+            const result = call([
+                'diff',
+                '--cached',
+                '--raw',
+                '--no-abbrev',
+                '--ita-invisible-in-index',
+                '-z',
+                emptyTree.stdout.toString('utf8').trim(),
+                '--',
+                path,
+            ])
             const entries = new Map<string, string>()
-            const conflicted = new Set<string>()
-            for (const line of splitNulTerminated(result.stdout)) {
-                const tab = line.indexOf('\t')
-                const [, id, stage] = line.slice(0, tab).split(' ')
-                const file = line.slice(tab + 1)
-                if (tab < 0 || !id) throw new Error('git ls-files returned an invalid index entry')
-                if (stage !== '0') {
-                    conflicted.add(file)
-                    continue
-                }
+            const fields = splitNulTerminated(result.stdout)
+            for (let index = 0; index < fields.length; index += 2) {
+                const [, mode, , id, status] = fields[index]!.split(' ')
+                const file = fields[index + 1]
+                if (!mode || !id || !file) throw new Error('git diff returned an invalid entry')
+                if (!wanted(file)) continue
+                if (status === 'U') throw new Error(`Unresolved merge conflict in ${file}`)
+                if (!mode.startsWith('100')) throw new Error(`Not a regular file: ${file}`)
                 entries.set(file, id)
             }
-            return { entries, conflicted: [...conflicted] }
+            return entries
         },
 
         stagedChangedPaths() {
@@ -373,7 +391,7 @@ export function createGitAdapter({
         // files Git is not tracking at all. An untracked locale file is invisible to diff, but
         // staging an owned directory would sweep it into the commit, so it counts as changed.
         changedPathsSince(revision: string) {
-            const tracked = call(['diff', '--name-only', '-z', revision])
+            const tracked = call(['diff', '--no-renames', '--name-only', '-z', revision])
             const untracked = call(['ls-files', '--others', '--exclude-standard', '-z'])
             return [
                 ...new Set([

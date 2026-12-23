@@ -1,4 +1,5 @@
 import type { CliIO } from './io.mts'
+import { findStatusBlock } from './init-files.mts'
 import type { Inspection } from './inspection.mts'
 import type { StatusSummaries, SourceStatusSummary, TargetStatusSummary } from './summaries.mts'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -17,9 +18,6 @@ export type TranslationContributors = Record<string, string[]>
 type Metadata = { names: Record<string, string>; contributors: TranslationContributors }
 export type ReadmeLayout = PresentationLayout
 type ReadmeInputs = { i18nDir?: string; contributorsPath?: string; layout?: ReadmeLayout }
-
-const START_MARKER = '<!-- TRANSLATION_STATUS_START -->'
-const END_MARKER = '<!-- TRANSLATION_STATUS_END -->'
 
 // The config holds repository paths, but links in the README resolve against its own directory.
 function readmeLink(layout: ReadmeLayout, path: string) {
@@ -202,22 +200,11 @@ export function buildTranslationTable(
     return renderTranslationStatusReadme({ summaries, ...metadata, layout })
 }
 
-export function replaceTranslationTable(
-    readme: string,
-    table: string,
-    layout: ReadmeLayout = requirePresentationLayout()
-) {
-    const start = readme.indexOf(START_MARKER)
-    const end = readme.indexOf(END_MARKER)
-    if (start === -1 || end === -1 || end < start) {
-        throw new Error(`README.md must contain ${START_MARKER} before ${END_MARKER}`)
-    }
-
-    const before = readme.slice(0, start + START_MARKER.length)
-    // Older versions wrote the guide paragraph after the end marker, so it is removed from there.
-    const guide = translationGuide(layout)
-    const after = guide ? readme.slice(end).replace(`\n\n${guide}`, '') : readme.slice(end)
-    return `${before}\n\n${table}\n\n${after}`
+export function replaceTranslationTable(readme: string, table: string) {
+    const block = findStatusBlock(readme)
+    if (block === undefined) throw new Error('README has no TRANSLATION_STATUS markers')
+    if ('error' in block) throw new Error(`README: ${block.error}`)
+    return `${readme.slice(0, block.start)}\n\n${table}\n\n${readme.slice(block.end)}`
 }
 
 export function expectedReadme(
@@ -236,7 +223,7 @@ export function expectedReadme(
     }
     const contributors = readTranslationContributors(contributorsPath)
     const table = buildTranslationTable(inspection, contributors, undefined, layout)
-    return replaceTranslationTable(readme, table, layout)
+    return replaceTranslationTable(readme, table)
 }
 
 export function materializeReadme(

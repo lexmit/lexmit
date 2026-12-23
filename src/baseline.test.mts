@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { CONFIG_FILE } from './config.mts'
 import { createGitAdapter } from './git.mts'
 import {
@@ -365,6 +366,82 @@ test('verify --staged with a staged explicit baseline replays history as before'
         const result = verify(dir, ['--staged'])
         assert.equal(result.status, 0, result.stderr)
         assert.match(result.stdout, /^Baseline [0-9a-f]{7} \(historyBaseline\)\n/u)
+    })
+})
+
+function verifyStaged(cwd: string) {
+    const cli = fileURLToPath(new URL('./cli.mts', import.meta.url))
+    return spawnSync(process.execPath, [cli, 'verify', '--staged'], { cwd, encoding: 'utf8' })
+}
+
+test('verify --staged judges the staged config, whatever the working copy says', () => {
+    withRepo((dir) => {
+        writeLocales(dir, VALID)
+        writeConfig(dir)
+        const adopting = commit(dir, 'adopt')
+        const badBaseline = { historyBaseline: '1'.repeat(40) }
+        for (const [edit, expected] of [
+            [{ localeDir: 'missing' }, /English source locale is missing/u],
+            [badBaseline, /is not present in this repository/u],
+        ] as const) {
+            writeConfig(dir, edit)
+            git(dir, ['add', CONFIG_FILE])
+            assert.match(verifyStaged(dir).stderr, expected)
+            writeConfig(dir)
+            assert.match(verifyStaged(dir).stderr, expected)
+        }
+
+        // A bad or missing working copy does not block a valid commit.
+        writeConfig(dir, { historyBaseline: adopting })
+        git(dir, ['add', CONFIG_FILE])
+        for (const edit of [{ localeDir: 'missing' }, badBaseline]) {
+            writeConfig(dir, edit)
+            assert.match(verifyStaged(dir).stdout, /\(historyBaseline\)\nSemantic check passed/u)
+        }
+        writeFileSync(join(dir, CONFIG_FILE), '{')
+        assert.equal(verifyStaged(join(dir, LOCALE_DIR)).status, 0)
+        rmSync(join(dir, CONFIG_FILE))
+        assert.equal(verifyStaged(dir).status, 0)
+    })
+})
+
+test('verify --staged refuses a commit without a config at the Git root', () => {
+    withRepo((dir) => {
+        writeLocales(dir, VALID)
+        writeConfig(dir)
+        commit(dir, 'adopt')
+        git(dir, ['rm', '-q', '--cached', CONFIG_FILE])
+        assert.match(verifyStaged(dir).stderr, /must be staged or committed at the Git/u)
+        git(dir, ['add', '-N', CONFIG_FILE])
+        assert.match(verifyStaged(dir).stderr, /must be staged or committed at the Git/u)
+
+        const nested = join(dir, 'app')
+        mkdirSync(nested)
+        writeFileSync(join(nested, CONFIG_FILE), JSON.stringify(LAYOUT))
+        git(dir, ['add', 'app'])
+        assert.match(verifyStaged(nested).stderr, /must be staged or committed at the Git/u)
+    })
+})
+
+test('verify --staged reads only the regular files the commit would hold', () => {
+    withRepo((dir) => {
+        writeLocales(dir, VALID)
+        writeConfig(dir)
+        commit(dir, 'adopt')
+        writeLocales(dir, { de: { key: 'Moin' }, fr: { key: 'Salut' } })
+        git(dir, ['add', `${LOCALE_DIR}/de.json`])
+        git(dir, ['add', '-N', `${LOCALE_DIR}/fr.json`])
+        assert.equal(verifyStaged(dir).status, 0)
+
+        // A link's text can be valid JSON, but a checkout reads the file it points to.
+        const link = execFileSync('git', ['hash-object', '-w', '--stdin'], {
+            cwd: dir,
+            input: '{"key":"Hallo"}',
+            encoding: 'utf8',
+        }).trim()
+        const path = `${LOCALE_DIR}/de.json`
+        git(dir, ['update-index', '--cacheinfo', `120000,${link},${path}`])
+        assert.match(verifyStaged(dir).stderr, /Not a regular file: i18n\/de\.json/u)
     })
 })
 

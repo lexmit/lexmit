@@ -41,7 +41,7 @@ commit the bot's future output.
 | Question                                      | Command                        | Who runs it         |
 | --------------------------------------------- | ------------------------------ | ------------------- |
 | Is this valid translation data?               | `lexmit verify`                | CI, on every push   |
-| Same, restricted to the staged files          | `lexmit verify --staged`       | the pre-commit hook |
+| Is the next commit's translation data valid?  | `lexmit verify --staged`       | the pre-commit hook |
 | Structural validation plus effective coverage | `lexmit check`                 | CI and contributors |
 | Have the locale markers caught up?            | `lexmit verify --synchronized` | the bot only        |
 | Have the README and SVGs caught up?           | `lexmit presentation --check`  | the bot only        |
@@ -55,6 +55,22 @@ translated text, invalid marker syntax, empty values, and unsafe Unicode.
 with an “Effective state unverified” message if the file checks pass and there are no findings
 that require history to resolve. `lexmit fill` works in a shallow clone because it only updates
 English scaffolds and locale structure.
+
+### What `--staged` covers
+
+`lexmit verify --staged` checks the next commit. It reads the locale files and `lexmit.config.json`
+as staged, so unstaged edits don't affect the result. The hook blocks every commit unless the config
+is staged or committed at the root of the Git repository. It also rejects a symlinked config or
+locale file, and skips files marked with `git add -N` because Git won't commit them.
+
+- **Amending.** Git doesn't tell the hook you're amending, so lexmit checks the commit as new.
+  Run `lexmit verify` after `git commit --amend`. If you add a Keep to the commit that changed the
+  English, the hook passes but the translation stays in Review.
+- **Removing a language.** The hook blocks this to prevent accidental deletion of translations.
+  To remove a language on purpose, use `git commit --no-verify`, which skips your other hooks too.
+- **Fixing a broken commit.** If lexmit can't read a locale file in the last commit, the hook blocks
+  every staged locale change, including the fix. If you haven't pushed that commit, fix the file and
+  run `git commit --amend --no-verify`, then `lexmit verify`.
 
 ## Acceptance has to exist in Git
 

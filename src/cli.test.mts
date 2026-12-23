@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import manifest from '../package.json' with { type: 'json' }
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -52,6 +52,45 @@ test('help leads with workflow grammar and grouped public commands', () => {
     assert.match(output, /Translate[\s\S]*lexmit translate[\s\S]*lexmit review/u)
     assert.doesNotMatch(output, /node scripts\//u)
     assert.equal(stderr.value(), '')
+})
+
+test('help has the usual flags, and inherited object properties are not commands', () => {
+    const cli = fileURLToPath(new URL('./cli.mts', import.meta.url))
+    const run = (name: string) => {
+        const result = spawnSync(process.execPath, [cli, name], { encoding: 'utf8' })
+        return [result.status, result.stdout, result.stderr]
+    }
+    const help = run('help')
+    assert.equal(help[0], 0)
+    assert.deepEqual(run('--help'), help)
+    assert.deepEqual(run('-h'), help)
+    for (const name of ['constructor', '__proto__']) {
+        const error = `lexmit: unknown command '${name}'. Run lexmit help for the list.\n`
+        assert.deepEqual(run(name), [2, '', error])
+    }
+})
+
+test('check refuses the flags of commands that write', () => {
+    const cli = fileURLToPath(new URL('./cli.mts', import.meta.url))
+    const cwd = mkdtempSync(join(tmpdir(), 'lexmit-check-'))
+    try {
+        const de = join(cwd, 'i18n/de.json')
+        mkdirSync(join(cwd, 'i18n'))
+        writeFileSync(join(cwd, 'i18n/en.json'), '{"a":"A","b":"B"}')
+        writeFileSync(de, '{"a":"X"}')
+        const config = { localeDir: 'i18n', contributorsFile: 'credits.json' }
+        writeFileSync(join(cwd, 'lexmit.config.json'), JSON.stringify(config))
+        const run = (...args: string[]) =>
+            spawnSync(process.execPath, [cli, 'check', ...args], { cwd, encoding: 'utf8' })
+        for (const args of [['--sync'], ['--fill', 'de'], ['--create', 'fr']]) {
+            assert.equal(run(...args).status, 2, args.join(' '))
+        }
+        assert.equal(readFileSync(de, 'utf8'), '{"a":"X"}')
+        assert.equal(existsSync(join(cwd, 'i18n/fr.json')), false)
+        assert.match(run('--help').stdout, /^lexmit translation CLI/u)
+    } finally {
+        rmSync(cwd, { recursive: true, force: true })
+    }
 })
 
 test('--version prints the package version and takes no arguments', () => {

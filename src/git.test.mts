@@ -69,6 +69,35 @@ test('batched trees match ls-tree through unrelated work, renames, modes, deleti
     assert.equal(unbatchedStats.gitCalls, 6 + revisions.length)
 })
 
+test('pathspec settings inherited from Git do not hide locale commits', (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'lexmit-i18n-git-pathspec-'))
+    t.after(() => rmSync(cwd, { recursive: true, force: true }))
+    git(cwd, ['init', '-q', '-b', 'main'])
+    git(cwd, ['config', 'user.name', 'Git Test'])
+    git(cwd, ['config', 'user.email', 'git@example.test'])
+    git(cwd, ['config', 'commit.gpgsign', 'false'])
+    mkdirSync(join(cwd, 'i18n'))
+    for (const text of ['A', 'B']) {
+        writeFileSync(join(cwd, 'i18n/en.json'), JSON.stringify({ a: text }))
+        git(cwd, ['add', '-A'])
+        git(cwd, ['commit', '-qm', text])
+    }
+    const base = git(cwd, ['rev-parse', 'HEAD~1'])
+    for (const name of ['LITERAL', 'GLOB', 'NOGLOB', 'ICASE']) {
+        const variable = `GIT_${name}_PATHSPECS`
+        const previous = process.env[variable]
+        process.env[variable] = '1'
+        try {
+            const adapter = createGitAdapter({ cwd })
+            assert.equal(adapter.firstParentRevisions(base, 'HEAD', 'i18n').length, 1, variable)
+            assert.equal(adapter.treeBlobs('HEAD', 'i18n').size, 1, variable)
+        } finally {
+            if (previous === undefined) delete process.env[variable]
+            else process.env[variable] = previous
+        }
+    }
+})
+
 const baseline = 'a'.repeat(40)
 const revision = 'b'.repeat(40)
 const oldBlob = 'c'.repeat(40)

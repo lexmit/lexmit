@@ -84,13 +84,13 @@ export function parseInitArgs(args: string[]): Parsed {
         if (seen.has(flag)) return { error: `${flag} is given more than once` }
         seen.add(flag)
         // A switch takes no value, so '--no-prompt=false' can't quietly mean the opposite.
-        if (inline !== undefined && !(flag in VALUE_FLAGS)) {
+        if (inline !== undefined && !Object.hasOwn(VALUE_FLAGS, flag)) {
             return { error: `${flag} takes no value` }
         }
         if (flag === '--no-status-table') options.readme = false
         else if (flag === '--no-prompt') options.prompt = false
         else if (flag === '--dry-run') options.dryRun = true
-        else if (flag in VALUE_FLAGS) {
+        else if (Object.hasOwn(VALUE_FLAGS, flag)) {
             const value = inline ?? args[index + 1]
             if (inline === undefined) index += 1
             if (value === undefined || value === '' || value.startsWith('--')) {
@@ -313,7 +313,9 @@ function pathProblems(config: InitConfig, github: boolean) {
     const named = [...written, ['translationGuide', config.translationGuide]] as const
     for (const [key, path] of named) {
         if (path === undefined) continue
-        if (sameOrInside(path, config.localeDir)) {
+        // We only link to the guide, but lexmit reads every .json file here as a language.
+        const linkedOnly = key === 'translationGuide' && !/\.json$/iu.test(path)
+        if (!linkedOnly && sameOrInside(path, config.localeDir)) {
             problems.push(`${key} ${path} is inside localeDir.`)
         }
         if (config.statusAssetDir && sameOrInside(path, config.statusAssetDir)) {

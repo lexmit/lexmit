@@ -18,6 +18,8 @@ function translatorCommand(flag: string): Command {
 
 const COMMANDS: Record<string, Command> = {
     help: translatorCommand('--help'),
+    '--help': translatorCommand('--help'),
+    '-h': translatorCommand('--help'),
     '--version': (args) => {
         if (args.length > 0) {
             process.stderr.write('Usage: lexmit --version\n')
@@ -28,7 +30,11 @@ const COMMANDS: Record<string, Command> = {
     },
     init: (args) => runInit(args),
     status: translatorCommand('--status'),
-    check: (args) => runI18nCli(args),
+    // The shared parser also accepts flags for commands that write, so pass only the locale.
+    check: (args) =>
+        runI18nCli(
+            args.length === 0 || ['--help', '-h'].includes(args[0]!) ? args : ['--locale', ...args]
+        ),
     missing: translatorCommand('--missing'),
     fill: translatorCommand('--fill'),
     create: translatorCommand('--create'),
@@ -60,7 +66,7 @@ for (const stream of [process.stdout, process.stderr]) {
 }
 
 const [name = 'help', ...args] = process.argv.slice(2)
-const command = COMMANDS[name]
+const command = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined
 if (!command) {
     process.stderr.write(`lexmit: unknown command '${name}'. Run lexmit help for the list.\n`)
     process.exitCode = 2

@@ -82,7 +82,9 @@ test('argument parsing covers every flag and rejects bad combinations', () => {
     })
     assert.deepEqual(parseInitArgs(['--help']), { help: true })
     assert.match((parseInitArgs(['--readme']) as { error: string }).error, /needs a value/u)
-    assert.match((parseInitArgs(['--bogus']) as { error: string }).error, /unknown option/u)
+    for (const option of ['--bogus', 'constructor']) {
+        assert.match((parseInitArgs([option]) as { error: string }).error, /unknown option/u)
+    }
     assert.match(
         (parseInitArgs(['--dry-run', '--dry-run']) as { error: string }).error,
         /more than once/u
@@ -394,6 +396,22 @@ test('switches take no value, so --no-prompt=false is refused', () => {
         (parseInitArgs(['--no-prompt=false']) as { error: string }).error,
         /takes no value/u
     )
+})
+
+test('the guide can sit beside the locale files, but files the bot writes cannot', async () => {
+    await withRepo({ ...BASIC, 'locales/README.md': README }, async (cwd) => {
+        const guide = ['--no-prompt', '--translation-guide', 'locales/README.md']
+        const readme = await init(cwd, [...guide, '--readme', 'locales/README.md'])
+        assert.equal(readme.status, 1)
+        assert.match(readme.stderr, /readme locales\/README\.md is inside localeDir/u)
+        const json = await init(cwd, ['--no-prompt', '--translation-guide', 'locales/de.json'])
+        assert.match(json.stderr, /translationGuide locales\/de\.json is inside localeDir/u)
+
+        const result = await init(cwd, guide)
+        assert.equal(result.status, 0, result.stderr)
+        assert.equal(read(cwd, 'locales/README.md'), README)
+        assert.equal((await init(cwd, ['--no-prompt'])).status, 0)
+    })
 })
 
 test('init refuses output paths that would overwrite each other or the locales', async () => {
