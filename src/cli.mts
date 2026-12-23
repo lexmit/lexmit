@@ -28,7 +28,11 @@ const COMMANDS: Record<string, Command> = {
     },
     init: (args) => runInit(args),
     status: translatorCommand('--status'),
-    check: (args) => runI18nCli(args),
+    // The shared parser also accepts flags for commands that write, so pass only the locale.
+    check: (args) =>
+        runI18nCli(
+            args.length === 0 || ['--help', '-h'].includes(args[0]!) ? args : ['--locale', ...args]
+        ),
     missing: translatorCommand('--missing'),
     fill: translatorCommand('--fill'),
     create: translatorCommand('--create'),
