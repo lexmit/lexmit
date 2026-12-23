@@ -147,6 +147,17 @@ test('unrelated staged paths skip history analysis', async () => {
     })
 })
 
+test('verify --staged works in a linked worktree, where .git is a file', async () => {
+    await withFixture(({ cwd, baseline }) => {
+        const worktree = join(cwd, 'linked')
+        git(cwd, ['worktree', 'add', '-q', worktree])
+        writeFileSync(join(worktree, 'i18n/de.json'), '{"key":"Y"}')
+        git(worktree, ['add', '.'])
+        const result = checkStagedI18n({ cwd: worktree, baseline, localeDir: 'i18n' })
+        assert.equal(result.skipped, false)
+    })
+})
+
 test('verify --staged ignores nested English and target files', async () => {
     await withFixture(({ cwd, baseline, write }) => {
         const options = { cwd, baseline, localeDir: 'i18n' }

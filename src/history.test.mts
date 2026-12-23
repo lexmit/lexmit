@@ -1181,7 +1181,7 @@ test('malformed staged locale data fails closed', () => {
     })
 })
 
-test('staged conflict diagnostics deduplicate the conflicted path', () => {
+test('a staged conflict is reported once, by path', () => {
     withRepo((dir) => {
         const baseline = commitLocales(dir, { en: { a: 'A' }, de: { a: 'X' } }, 'baseline')
         git(dir, ['checkout', '-q', '-b', 'feature'])
@@ -1190,13 +1190,9 @@ test('staged conflict diagnostics deduplicate the conflicted path', () => {
         commitLocales(dir, { en: { a: 'A' }, de: { a: 'MAIN' } }, 'main edit')
         assert.throws(() => git(dir, ['merge', '--no-edit', 'feature']))
 
-        assert.throws(
-            () => analyzeStaged({ cwd: dir, baseline, localeDir: LOCALE_DIR }),
-            (error: Error) => {
-                const path = `${LOCALE_DIR}/de.json`
-                return error.message.split(path).length - 1 === 1
-            }
-        )
+        assert.throws(() => analyzeStaged({ cwd: dir, baseline, localeDir: LOCALE_DIR }), {
+            message: `Unresolved merge conflict in ${LOCALE_DIR}/de.json`,
+        })
     })
 })
 

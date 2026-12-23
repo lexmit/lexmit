@@ -45,6 +45,8 @@ export type HistoryGit = Pick<
 export type HistoryOptions = {
     cwd?: string
     baseline?: string
+    // Read the config from cwd by default. The staged check supplies the next commit's config.
+    config?: { root: string; historyBaseline?: string }
     localeDir?: string
     revision?: string
     localeId?: string
@@ -475,12 +477,13 @@ export function resolveHistoryBaseline({
     cwd,
     git,
     revision = 'HEAD',
+    config = cwd === undefined ? lexmitConfig() : loadConfig(cwd),
 }: {
     cwd?: string
+    config?: HistoryOptions['config']
     git?: Pick<HistoryGit, 'isShallow' | 'resolveRevision' | 'firstParentAddition'>
     revision?: string
 } = {}): ResolvedBaseline {
-    const config = cwd === undefined ? lexmitConfig() : loadConfig(cwd)
     if (config.historyBaseline !== undefined) {
         return { commit: config.historyBaseline, origin: BASELINE_ORIGIN.CONFIG }
     }
@@ -556,7 +559,8 @@ function resolveOptionBaseline(
     git: HistoryGit
 ): { commit: string; origin: BaselineOrigin | undefined } {
     if (options.baseline !== undefined) return { commit: options.baseline, origin: undefined }
-    return resolveHistoryBaseline({ cwd: options.cwd, git, revision: options.revision })
+    const { cwd, revision, config } = options
+    return resolveHistoryBaseline({ cwd, git, revision, config })
 }
 
 // Invalid locale files at a derived baseline mean the config was committed before the fixes.
@@ -738,13 +742,8 @@ export function stagedSnapshot(
     localeDir = lexmitConfig().localeDir,
     localeId?: string
 ) {
-    const { entries, conflicted } = git.indexBlobs(localeDir)
-    const localeConflicts = conflicted.filter((path) => isLocalePath(path, localeDir, localeId))
-    if (localeConflicts.length > 0) {
-        throw new Error(`Unresolved merge conflict in ${localeConflicts.join(', ')}`)
-    }
-    const localeEntries = new Map(
-        [...entries].filter(([path]) => isLocalePath(path, localeDir, localeId))
+    const localeEntries = git.indexBlobs(localeDir, (path) =>
+        isLocalePath(path, localeDir, localeId)
     )
     const counters = { bundleParses: 0 }
     const cache = createBundleCache(counters)

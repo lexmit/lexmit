@@ -1,12 +1,12 @@
 import { errorMessage, type CliIO } from './io.mts'
 import type { LocaleBundle } from './files.mts'
-import type { HistoryAnalysis, HistoryGit } from './history.mts'
+import type { HistoryAnalysis, HistoryGit, HistoryOptions } from './history.mts'
 import type { HistoryEvent, HistorySnapshot } from './history-events.mts'
 import type { SyncPlan, SyncOperation } from './sync.mts'
 import { serializeLocale } from './files.mts'
 import { TARGET_VALUE_KIND, type TargetValue } from './runtime.mts'
 import { HISTORY_EVENT } from './history-events.mts'
-import { CONFIG_FILE, lexmitConfig, loadConfig } from './config.mts'
+import { CONFIG_FILE, findRepositoryRoot, lexmitConfig, parseConfig } from './config.mts'
 import { inspectSourceBundle, inspectTranslationBundle } from './current.mts'
 import { SOURCE_LOCALE, validateLocaleId } from './inspection.mts'
 import {
@@ -29,7 +29,10 @@ type EnforcementOptions = {
     snapshot?: HistorySnapshot
     git?: HistoryGit & Pick<ReturnType<typeof createGitAdapter>, 'stagedChangedPaths'>
 }
-type AnalysisOptions = EnforcementOptions & { adopting?: boolean }
+type AnalysisOptions = EnforcementOptions & {
+    adopting?: boolean
+    config?: HistoryOptions['config']
+}
 type EnforcementResult = {
     pass: boolean
     skipped: boolean
@@ -168,6 +171,7 @@ function analyzeSnapshot({
     cwd = lexmitConfig().root,
     localeDir = lexmitConfig().localeDir,
     baseline,
+    config,
     snapshot,
     git,
     adopting = false,
@@ -175,7 +179,7 @@ function analyzeSnapshot({
     const adapter = git ?? createGitAdapter({ cwd })
     const history = adopting
         ? undefined
-        : analyzeCommittedHistory({ cwd, localeDir, baseline, git: adapter })
+        : analyzeCommittedHistory({ cwd, localeDir, baseline, config, git: adapter })
     const currentSnapshot = snapshot ?? workingTreeSnapshot(cwd, localeDir)
     const committed = history ?? analyzeAdoptingSnapshot(currentSnapshot)
     if (currentSnapshot.source.size === 0) {
@@ -261,40 +265,34 @@ export function checkI18nSnapshot(options: EnforcementOptions = {}) {
     }
 }
 
-// The config sits at the repository root, so its staged path is the bare file name.
-function adoptsConfig(
-    cwd: string,
-    git: Pick<HistoryGit, 'resolveRevision' | 'treeBlobs'>,
-    staged: string[]
-) {
-    if (!staged.includes(CONFIG_FILE)) return false
-    if (git.resolveRevision('HEAD') && git.treeBlobs('HEAD', CONFIG_FILE).size > 0) return false
-    return loadConfig(cwd).historyBaseline === undefined
-}
-
+// Check the next commit. Read the config from the index too, so nothing in the working tree
+// can affect the result.
 export function checkStagedI18n(options: EnforcementOptions = {}) {
-    const cwd = options.cwd ?? lexmitConfig().root
-    const localeDir = options.localeDir ?? lexmitConfig().localeDir
+    const cwd = options.cwd ?? findRepositoryRoot(process.cwd(), '.git')
     const git = options.git ?? createGitAdapter({ cwd })
     const staged = git.stagedChangedPaths()
-    // A pre-commit hook on the adopting commit has no committed baseline yet. The staged files
-    // are the baseline to be, so they are checked alone and the commit can pass its own hook.
-    if (options.baseline === undefined && adoptsConfig(cwd, git, staged)) {
-        const snapshot = stagedSnapshot(git, localeDir)
-        return semanticResult(
-            analyzeSnapshot({ ...options, cwd, localeDir, git, snapshot, adopting: true })
-        )
+    const configStaged = staged.includes(CONFIG_FILE)
+    const id = git.indexBlobs(CONFIG_FILE, (path) => path === CONFIG_FILE).get(CONFIG_FILE)
+    // A caller that names both the folder and the baseline needs no config.
+    if (!id && (configStaged || !options.localeDir || !options.baseline)) {
+        throw new Error(`${CONFIG_FILE} must be staged or committed at the Git repository root`)
     }
-    if (!staged.some((path) => isLocalePath(path, localeDir))) {
+    const stagedConfig = id ? parseConfig(git.readBlobs([id]).get(id)!) : undefined
+    const localeDir = options.localeDir ?? stagedConfig!.localeDir
+    const config = { root: cwd, historyBaseline: stagedConfig?.historyBaseline }
+    if (!configStaged && !staged.some((path) => isLocalePath(path, localeDir))) {
         return { pass: true, skipped: true as const, operations: [], allOperations: [] }
     }
-    return checkI18nSemantics({
-        ...options,
-        cwd,
-        localeDir,
-        git,
-        snapshot: stagedSnapshot(git, localeDir),
-    })
+    // The commit that adopts lexmit has no committed baseline yet. Check only the staged files,
+    // which will become the baseline, so the commit can pass its own hook.
+    const adopting =
+        configStaged &&
+        !(options.baseline ?? config.historyBaseline) &&
+        !(git.resolveRevision('HEAD') && git.treeBlobs('HEAD', CONFIG_FILE).size > 0)
+    const snapshot = stagedSnapshot(git, localeDir)
+    return semanticResult(
+        analyzeSnapshot({ ...options, cwd, localeDir, config, git, snapshot, adopting })
+    )
 }
 
 export function formatEnforcementFailure(result: {
