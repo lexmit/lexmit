@@ -313,7 +313,9 @@ function pathProblems(config: InitConfig, github: boolean) {
     const named = [...written, ['translationGuide', config.translationGuide]] as const
     for (const [key, path] of named) {
         if (path === undefined) continue
-        if (sameOrInside(path, config.localeDir)) {
+        // We only link to the guide, but lexmit reads every .json file here as a language.
+        const linkedOnly = key === 'translationGuide' && !/\.json$/iu.test(path)
+        if (!linkedOnly && sameOrInside(path, config.localeDir)) {
             problems.push(`${key} ${path} is inside localeDir.`)
         }
         if (config.statusAssetDir && sameOrInside(path, config.statusAssetDir)) {
