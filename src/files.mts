@@ -15,6 +15,11 @@ export function setOwn<T>(target: Record<string, T>, key: string, value: T) {
     })
 }
 
+// A BOM is an error in current files, but older versions let one be committed.
+export function withoutBom(text: string) {
+    return text.replace(/^\uFEFF/u, '')
+}
+
 const DEFAULT_INDENT = '    '
 
 // Output paths are relative to cwd and use forward slashes on every platform, as Git does.

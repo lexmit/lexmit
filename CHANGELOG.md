@@ -12,6 +12,8 @@ GitHub Release notes, so entries are written for someone upgrading.
 ### Fixed
 
 - Fixed sync failing when English returns to an accepted wording.
+- Fixed verify passing locale files that sync rejects.
+- Fixed credits failing on bad values repaired in a later commit.
 
 ## 0.5.0
 

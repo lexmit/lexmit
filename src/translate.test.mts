@@ -1630,34 +1630,33 @@ test('semantic locale comparison ignores formatting and key order', () => {
     const reformatted = '{"common":{"close":"Close","open":"Open"}}'
     const translated = '{"common":{"close":"Schließen","open":"Open"}}'
 
-    assert.equal(localeJsonChanged(before, reformatted, 'de'), false)
-    assert.equal(localeJsonChanged(before, translated, 'de'), true)
-    assert.equal(localeJsonChanged(undefined, translated, 'de'), true)
+    assert.equal(localeJsonChanged(before, reformatted), false)
+    assert.equal(localeJsonChanged(before, translated), true)
+    assert.equal(localeJsonChanged(undefined, translated), true)
 })
 
 test('semantic locale comparison ignores generated English markers', () => {
-    assert.equal(localeJsonChanged(undefined, '{"common":{"open":"! Open"}}', 'de'), false)
+    assert.equal(localeJsonChanged(undefined, '{"common":{"open":"! Open"}}'), false)
     assert.equal(
         localeJsonChanged(
             '{"common":{"open":"! Old English"}}',
-            '{"common":{"open":"! Current English"}}',
-            'de'
+            '{"common":{"open":"! Current English"}}'
         ),
         false
     )
     assert.equal(
-        localeJsonChanged('{"common":{"open":"! Open"}}', '{"common":{"open":"Öffnen"}}', 'de'),
+        localeJsonChanged('{"common":{"open":"! Open"}}', '{"common":{"open":"Öffnen"}}'),
         true
     )
 })
 
 test('semantic locale comparison counts additions, value changes, and deletions', () => {
-    assert.equal(localeJsonChanged('{"common":{}}', '{"common":{"open":"Öffnen"}}', 'de'), true)
+    assert.equal(localeJsonChanged('{"common":{}}', '{"common":{"open":"Öffnen"}}'), true)
     assert.equal(
-        localeJsonChanged('{"common":{"open":"Open"}}', '{"common":{"open":"Öffnen"}}', 'de'),
+        localeJsonChanged('{"common":{"open":"Open"}}', '{"common":{"open":"Öffnen"}}'),
         true
     )
-    assert.equal(localeJsonChanged('{"common":{"open":"Öffnen"}}', '{"common":{}}', 'de'), false)
+    assert.equal(localeJsonChanged('{"common":{"open":"Öffnen"}}', '{"common":{}}'), false)
 })
 
 test('temporary contributor API failures abort attribution generation', async () => {

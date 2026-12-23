@@ -10,13 +10,11 @@ import {
     collectTranslationContributors,
     fetchGitHubCommits,
     gitLocaleReader,
-    legacyRevisionCheck,
     localeCommitComparer,
     localeJsonChanged,
     maintainerLogins,
     writeTranslationContributors,
 } from './contributors.mts'
-import { createGitAdapter } from './git.mts'
 
 const LOCALE_DIR = FIXTURE_LAYOUT.localeDir
 
@@ -83,8 +81,8 @@ function temporaryHistory(states: HistoryState[]) {
         return {
             directory,
             commits,
-            // Collects through the production comparer, with historyBaseline at the given commit.
-            collect({ baselineAt = 0 }: { baselineAt?: number } = {}) {
+            // Collects through the production comparer.
+            collect() {
                 const apiCommits = commits
                     .slice()
                     .reverse()
@@ -98,10 +96,6 @@ function temporaryHistory(states: HistoryState[]) {
                     async (_localeId, page) => (page === 1 ? apiCommits : []),
                     localeCommitComparer({
                         readLocale: gitLocaleReader(directory, FIXTURE_LOCALE_DIR),
-                        isLegacy: legacyRevisionCheck(
-                            commits[baselineAt]!.sha,
-                            createGitAdapter({ cwd: directory }).isAncestor
-                        ),
                     })
                 )
             },
@@ -137,11 +131,7 @@ const noCreditTransitions = [
 for (const [name, previous, current] of noCreditTransitions) {
     test(`attribution ignores ${name}`, () => {
         assert.equal(
-            localeJsonChanged(
-                locale(previous),
-                current === undefined ? '{}' : locale(current)!,
-                'de'
-            ),
+            localeJsonChanged(locale(previous), current === undefined ? '{}' : locale(current)!),
             false
         )
     })
@@ -160,14 +150,14 @@ const creditTransitions = [
 
 for (const [name, previous, current] of creditTransitions) {
     test(`attribution credits ${name}`, () => {
-        assert.equal(localeJsonChanged(locale(previous), locale(current)!, 'de'), true)
+        assert.equal(localeJsonChanged(locale(previous), locale(current)!), true)
     })
 }
 
 test('attribution ignores formatting and object ordering', () => {
     const before = JSON.stringify({ group: { first: 'X', second: 'Y' } })
     const after = '{"group":{"second":"Y","first":"X"}}'
-    assert.equal(localeJsonChanged(before, after, 'de'), false)
+    assert.equal(localeJsonChanged(before, after), false)
 })
 
 test('attribution credits canonical content changes in a mixed transition', () => {
@@ -186,7 +176,7 @@ test('attribution credits canonical content changes in a mixed transition', () =
         pendingEdit: '? C',
         direct: 'E',
     })
-    assert.equal(localeJsonChanged(before, after, 'de'), true)
+    assert.equal(localeJsonChanged(before, after), true)
 })
 
 test('marker-only maintenance across locales credits no source maintainer', async () => {
@@ -226,7 +216,7 @@ test('pending edit remains attributable even while review is unresolved', async 
                 author: { type: 'User', login: 'TranslatorB' },
             },
         ],
-        () => localeJsonChanged(locale('? X'), locale('? Y')!, 'de')
+        () => localeJsonChanged(locale('? X'), locale('? Y')!)
     )
     assert.deepEqual(contributors, { de: ['TranslatorB'] })
 })
@@ -250,7 +240,7 @@ test('linked GitHub authors remain accumulated only for semantic target changes'
                 : [],
         (_localeId, commit) => {
             const [previous, current] = transitions.get(commit.sha)!
-            return localeJsonChanged(locale(previous), locale(current)!, 'de')
+            return localeJsonChanged(locale(previous), locale(current)!)
         }
     )
     assert.deepEqual(contributors, { de: ['translator-a', 'translator-b'] })
@@ -367,161 +357,83 @@ test('real Git formatting-only changes receive no credit', async () => {
     )
 })
 
-test('malformed historical target leaves fail closed through real Git collection', async () => {
-    await assert.rejects(
-        withTemporaryHistory(
-            [
-                { source: 'A', target: JSON.stringify({ key: 'X' }), author: 'Translator A' },
-                { source: 'A', target: JSON.stringify({ key: 42 }), author: 'Broken Commit' },
-            ],
-            // The broken commit comes after the baseline, where every file has to be valid.
-            (fixture) => fixture.collect({ baselineAt: 0 })
-        ),
-        /Invalid historical locale 'de'.*must be a string or object/s
-    )
-})
-
 test('a revision whose JSON never parsed counts as a change', () => {
     const broken = '{"key": "X\n}'
-    assert.equal(localeJsonChanged(undefined, broken, 'de'), true)
-    assert.equal(localeJsonChanged(broken, locale('X')!, 'de'), true)
+    assert.equal(localeJsonChanged(undefined, broken), true)
+    assert.equal(localeJsonChanged(broken, locale('X')!), true)
 })
 
-test('malformed target marker syntax remains rejected', () => {
-    assert.throws(
-        () => localeJsonChanged(locale('X'), locale('? ? X')!, 'de'),
-        /Could not compare historical JSON for locale 'de'/
-    )
-})
+const unreadableValues = [
+    ...['""', '"   "', '"\\n\\t"', '"?  "'],
+    ...['"? "', '"! "', '"? ? X"', '"! ? X"'],
+    ...['42', 'null', 'true', '["x"]', '[]'],
+]
 
-test('non-string historical target leaves fail closed', () => {
-    for (const invalid of ['42', 'null', '["x"]']) {
-        for (const options of [{}, { previousLegacy: false, currentLegacy: false }]) {
-            assert.throws(
-                () => localeJsonChanged('{"key":"X"}', `{"key":${invalid}}`, 'de', 'r', options),
-                /Invalid historical locale 'de'.*must be a string or object/s
-            )
+test('unreadable historical values earn no credit and do not hide the strings around them', () => {
+    for (const bad of unreadableValues) {
+        const changed = (before: string, after: string) => localeJsonChanged(before, after)
+        assert.equal(changed('{"key":"X"}', `{"key":${bad}}`), false, bad)
+        assert.equal(changed(`{"key":${bad}}`, '{"key":"X"}'), true, bad)
+        for (const [open, close] of [
+            ['{', '}'],
+            ['{"group":{', '}}'],
+        ]) {
+            const beside = (other: string) => `${open}"key":${bad},"other":"${other}"${close}`
+            assert.equal(changed(beside('Y'), beside('Y')), false, bad)
+            assert.equal(changed(beside('Y'), beside('Z')), true, bad)
         }
     }
 })
 
-test('legacy revisions skip non-string values and still compare the strings', () => {
-    const legacy = { previousLegacy: true, currentLegacy: true }
-    for (const invalid of ['42', 'null', 'true', '["x"]', '[]']) {
-        assert.equal(
-            localeJsonChanged('{"key":"X"}', `{"key":${invalid}}`, 'de', 'r', legacy),
-            false,
-            invalid
-        )
-        assert.equal(
-            localeJsonChanged(
-                `{"key":${invalid},"other":"Y"}`,
-                `{"key":${invalid},"other":"Z"}`,
-                'de',
-                'r',
-                legacy
-            ),
-            true,
-            invalid
-        )
-        assert.equal(
-            localeJsonChanged(
-                `{"group":{"key":${invalid},"other":"Y"}}`,
-                `{"group":{"key":${invalid},"other":"Y"}}`,
-                'de',
-                'r',
-                legacy
-            ),
-            false,
-            invalid
+test('a value repaired after adoption does not stop real Git collection', async () => {
+    const source = { key: 'Close', next: 'Next' }
+    for (const bad of unreadableValues) {
+        await withTemporaryHistory(
+            [
+                { source, target: locale('Zu'), author: 'Translator A' },
+                { source, target: locale('Zu')!.replace('"Zu"', bad), author: 'Breaker' },
+                { source, target: `{"key":${bad},"next":"Weiter"}`, author: 'Translator B' },
+                { source, target: '{"key":"Schließen","next":"Weiter"}', author: 'Translator C' },
+            ],
+            async (fixture) => {
+                const credited = { de: ['Translator A', 'Translator B', 'Translator C'] }
+                assert.deepEqual(await fixture.collect(), credited, bad)
+            }
         )
     }
 })
 
-test('legacy revisions skip blank strings and still compare the strings around them', () => {
-    const legacy = { previousLegacy: true, currentLegacy: true }
-    for (const blank of ['""', '"   "', '"\\n\\t"']) {
-        assert.equal(localeJsonChanged('{"key":"X"}', `{"key":${blank}}`, 'de', 'r', legacy), false)
-        assert.equal(
-            localeJsonChanged(
-                `{"key":${blank},"other":"Y"}`,
-                `{"key":${blank},"other":"Z"}`,
-                'de',
-                'r',
-                legacy
-            ),
-            true,
-            blank
-        )
-        assert.equal(
-            localeJsonChanged(
-                `{"key":${blank},"other":"Y"}`,
-                `{"key":${blank},"other":"Y"}`,
-                'de',
-                'r',
-                legacy
-            ),
-            false,
-            blank
-        )
+test('strings are compared by their full path, and a colliding path keeps the last value', () => {
+    const groups = (one: string, two: string) => `{"one":{"key":"${one}"},"two":{"key":"${two}"}}`
+    assert.equal(localeJsonChanged(groups('X', 'Y'), groups('Z', 'Y')), true)
+    assert.equal(localeJsonChanged(locale('X'), '{"group":{"key":"X"},"group.key":"! A"}'), false)
+})
+
+test('a file that is not a JSON object counts as a change', () => {
+    for (const root of ['[]', 'null', '"text"']) {
+        assert.equal(localeJsonChanged(locale('X'), root), true)
+        assert.equal(localeJsonChanged(root, locale('X')!), true)
+        assert.equal(localeJsonChanged(locale('X'), locale('Y')!, root), true)
     }
 })
 
-test('an empty string after the baseline is still rejected', () => {
-    for (const blank of ['""', '"   "']) {
-        for (const options of [{}, { previousLegacy: true }]) {
-            assert.throws(
-                () => localeJsonChanged('{}', `{"key":${blank}}`, 'de', 'r', options),
-                /Invalid historical locale 'de'.*'key' is empty/s
-            )
-        }
-        assert.throws(
-            () =>
-                localeJsonChanged('{}', locale('X')!, 'de', 'r', {
-                    source: `{"key":${blank}}`,
-                }),
-            /Invalid historical locale 'en'.*'key' is empty/s
-        )
-    }
+test('adding or removing a BOM earns no credit', () => {
+    const marked = '\ufeff' + locale('X')!
+    assert.equal(localeJsonChanged(marked, locale('X')!), false)
+    assert.equal(localeJsonChanged(locale('X'), marked), false)
+    assert.equal(localeJsonChanged(marked, locale('Y')!), true)
 })
 
-test('a legacy empty English string is skipped and its key becomes an orphan', () => {
+test('a blank English string is skipped and its key becomes an orphan', () => {
     const source = JSON.stringify({ empty: '', title: 'Title' })
-    const options = { currentLegacy: true, source }
+    assert.equal(localeJsonChanged('{}', JSON.stringify({ empty: 'Leer' }), source), false)
     assert.equal(
-        localeJsonChanged('{}', JSON.stringify({ empty: 'Leer' }), 'de', 'r', options),
-        false
-    )
-    assert.equal(
-        localeJsonChanged(
-            '{}',
-            JSON.stringify({ empty: 'Leer', title: 'Titel' }),
-            'de',
-            'r',
-            options
-        ),
+        localeJsonChanged('{}', JSON.stringify({ empty: 'Leer', title: 'Titel' }), source),
         true
     )
 })
 
-test('legacy mode is chosen per revision, not per commit', () => {
-    const arrayParent = '{"dayAbbr":["So","Mo"]}'
-    const keyedChild = '{"dayAbbr":{"sun":"So","mon":"Mo"}}'
-    assert.equal(
-        localeJsonChanged(arrayParent, keyedChild, 'de', 'r', { previousLegacy: true }),
-        true
-    )
-    assert.throws(
-        () => localeJsonChanged(arrayParent, arrayParent, 'de', 'r', { previousLegacy: true }),
-        /'dayAbbr' must be a string or object/
-    )
-    assert.throws(
-        () => localeJsonChanged(arrayParent, keyedChild, 'de', 'r', { currentLegacy: true }),
-        /'dayAbbr' must be a string or object/
-    )
-})
-
-test('real Git restructure of a legacy array at the baseline compares without throwing', async () => {
+test('real Git restructure of an array compares without throwing', async () => {
     await withTemporaryHistory(
         [
             {
@@ -537,14 +449,14 @@ test('real Git restructure of a legacy array at the baseline compares without th
         ],
         async (fixture) => {
             // The keyed values are new and differ from English, so the restructure counts.
-            assert.deepEqual(await fixture.collect({ baselineAt: 1 }), {
+            assert.deepEqual(await fixture.collect(), {
                 de: ['Adopter', 'Creator'],
             })
         }
     )
 })
 
-test('real Git legacy commits credit string changes made next to an array', async () => {
+test('real Git credits string changes made next to an array', async () => {
     await withTemporaryHistory(
         [
             {
@@ -569,75 +481,25 @@ test('real Git legacy commits credit string changes made next to an array', asyn
             },
         ],
         async (fixture) => {
-            assert.deepEqual(await fixture.collect({ baselineAt: 3 }), {
+            assert.deepEqual(await fixture.collect(), {
                 de: ['Creator', 'Translator'],
             })
         }
     )
 })
 
-test('real Git baseline commit is not legacy', async () => {
-    await assert.rejects(
-        withTemporaryHistory(
-            [
-                { source: 'A', target: JSON.stringify({ key: 'X' }), author: 'Translator A' },
-                { source: 'A', target: JSON.stringify({ key: ['X'] }), author: 'Baseline' },
-            ],
-            (fixture) => fixture.collect({ baselineAt: 1 })
-        ),
-        /Invalid historical locale 'de'.*must be a string or object/s
-    )
-})
-
-test('the baseline ancestry check runs once per revision across locales', async () => {
-    const files = new Map([
-        ['base:en', '{"key":"A"}'],
-        ['one:en', '{"key":"A"}'],
-        ['one:de', '{"key":"X"}'],
-        ['one:fr', '{"key":"Y"}'],
-        ['two:en', '{"key":"A"}'],
-        ['two:de', '{"key":"Z"}'],
-        ['two:fr', '{"key":"W"}'],
-    ])
-    const asked: string[] = []
-    const commits = [
-        { sha: 'two', parents: [{ sha: 'one' }], author: { type: 'User', login: 'B' } },
-        { sha: 'one', parents: [{ sha: 'base' }], author: { type: 'User', login: 'A' } },
-    ]
-    const contributors = await collectContributorsOnly(
-        ['de', 'fr'],
-        async (_localeId, page) => (page === 1 ? commits : []),
-        localeCommitComparer({
-            readLocale: (revision, localeId) => files.get(`${revision}:${localeId}`),
-            isLegacy: legacyRevisionCheck('base', (ancestor, descendant) => {
-                assert.equal(descendant, 'base')
-                asked.push(ancestor)
-                return false
-            }),
-        })
-    )
-    assert.deepEqual(contributors, { de: ['A', 'B'], fr: ['A', 'B'] })
-    assert.deepEqual(asked.sort(), ['one', 'two'])
-})
-
 test('a target value copied from English earns no credit', () => {
     const source = JSON.stringify({ key: 'Vanilla' })
     for (const copied of ['Vanilla', '? Vanilla']) {
-        assert.equal(
-            localeJsonChanged(locale('VANILLA'), locale(copied)!, 'de', 'r', { source }),
-            false
-        )
+        assert.equal(localeJsonChanged(locale('VANILLA'), locale(copied)!, source), false)
     }
-    assert.equal(
-        localeJsonChanged(locale('X'), locale('e\u0301')!, 'de', 'r', {
-            source: JSON.stringify({ key: 'é' }),
-        }),
-        false
-    )
-    assert.equal(
-        localeJsonChanged(locale('VANILLA'), locale('Vanille')!, 'de', 'r', { source }),
-        true
-    )
+    for (const [target, english] of [
+        ['e\u0301', '\u00e9'],
+        ['\u00e9', 'e\u0301'],
+    ] as const) {
+        assert.equal(localeJsonChanged(locale('X'), locale(target)!, locale(english)), false)
+    }
+    assert.equal(localeJsonChanged(locale('VANILLA'), locale('Vanille')!, source), true)
 })
 
 test('a translated change still credits next to a copied one', () => {
@@ -647,36 +509,24 @@ test('a translated change still credits next to a copied one', () => {
         localeJsonChanged(
             before,
             JSON.stringify({ brand: 'Vanilla', title: 'Überschrift' }),
-            'de',
-            'r',
-            {
-                source,
-            }
+            source
         ),
         true
     )
     assert.equal(
-        localeJsonChanged(before, JSON.stringify({ brand: 'Vanilla', title: 'Titel' }), 'de', 'r', {
-            source,
-        }),
+        localeJsonChanged(before, JSON.stringify({ brand: 'Vanilla', title: 'Titel' }), source),
         false
     )
 })
 
 test('a target key without an English counterpart earns no credit', () => {
     const source = JSON.stringify({ key: 'Key' })
-    assert.equal(
-        localeJsonChanged('{}', JSON.stringify({ langZhCN: '简体中文' }), 'de', 'r', { source }),
-        false
-    )
-    assert.equal(
-        localeJsonChanged('{}', JSON.stringify({ key: 'Schlüssel' }), 'de', 'r', { source }),
-        true
-    )
+    assert.equal(localeJsonChanged('{}', JSON.stringify({ langZhCN: '简体中文' }), source), false)
+    assert.equal(localeJsonChanged('{}', JSON.stringify({ key: 'Schlüssel' }), source), true)
 })
 
 test('English that never parsed cannot rule out a change', () => {
-    assert.equal(localeJsonChanged(locale('X'), locale('Y')!, 'de', 'r', { source: '{' }), true)
+    assert.equal(localeJsonChanged(locale('X'), locale('Y')!, '{'), true)
 })
 
 test('real Git compares a target with English at the same commit, not its parent', async () => {

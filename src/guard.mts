@@ -1,6 +1,6 @@
 import { errorMessage, type CliIO } from './io.mts'
 import type { TargetValue } from './runtime.mts'
-import { readUnlinkedFile } from './files.mts'
+import { readUnlinkedFile, withoutBom } from './files.mts'
 import { join } from 'node:path'
 import { TARGET_VALUE_KIND } from './runtime.mts'
 import { lexmitConfig, type ResolvedConfig } from './config.mts'
@@ -186,7 +186,7 @@ export function checkWriterOutput({
         errors.push(
             ...checkLocalePayloads(
                 localeId,
-                localeTargets(baseText, localeId, `${localeId}@${base}`),
+                localeTargets(withoutBom(baseText), localeId, `${localeId}@${base}`),
                 localeTargets(currentText, localeId, `${localeId}@working`)
             )
         )

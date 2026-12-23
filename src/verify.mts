@@ -7,7 +7,8 @@ import { serializeLocale } from './files.mts'
 import { TARGET_VALUE_KIND, type TargetValue } from './runtime.mts'
 import { HISTORY_EVENT } from './history-events.mts'
 import { CONFIG_FILE, lexmitConfig, loadConfig } from './config.mts'
-import { SOURCE_LOCALE } from './inspection.mts'
+import { inspectSourceBundle, inspectTranslationBundle } from './current.mts'
+import { SOURCE_LOCALE, validateLocaleId } from './inspection.mts'
 import {
     analyzeAdoptingSnapshot,
     analyzeCommittedHistory,
@@ -19,7 +20,7 @@ import {
     workingTreeSnapshot,
 } from './history.mts'
 import { createGitAdapter } from './git.mts'
-import { planI18nSync, validatePlannedBundles } from './sync.mts'
+import { planI18nSync, validateCurrentInput, validatePlannedBundles } from './sync.mts'
 
 type EnforcementOptions = {
     cwd?: string
@@ -180,8 +181,11 @@ function analyzeSnapshot({
     if (currentSnapshot.source.size === 0) {
         throw new Error('Staged/current English source locale is missing')
     }
+    // Renaming pt-br.json or pt_BR.json to pt-BR.json repairs the filename. The language is not lost.
+    const foldId = (localeId: string) => localeId.replaceAll('_', '-').toLowerCase()
+    const currentIds = new Set([...currentSnapshot.locales.keys()].map(foldId))
     const missingLocales = [...committed.snapshot.locales.keys()].filter(
-        (localeId) => !currentSnapshot.locales.has(localeId)
+        (localeId) => !currentIds.has(foldId(localeId))
     )
     if (missingLocales.length > 0) {
         throw new Error(`Staged/current target locale is missing: ${missingLocales.join(', ')}`)
@@ -194,6 +198,15 @@ function analyzeSnapshot({
     // placeholder mismatch requires proven source-change provenance.
     const plan = planI18nSync({ history: prospective, sourceBundle })
     validatePlannedBundles(plan)
+
+    // The plan replaces scaffolds and leaves out obsolete ones, so check the files themselves as
+    // sync does. Otherwise a tree could pass here and stop the bot.
+    const source = inspectSourceBundle(sourceBundle, SOURCE_LOCALE)
+    const inspected = [...locales].map(([id, bundle]) => {
+        validateLocaleId(id)
+        return inspectTranslationBundle(id, bundle, source.strings, source.keys)
+    })
+    validateCurrentInput({ locales: inspected }, prospective)
 
     return {
         history: prospective,

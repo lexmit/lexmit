@@ -14,7 +14,7 @@ type GitCounters = { gitCalls: number; blobLoads: number }
 type BlobObservation = string | GitBlobDecodeError
 
 const MAX_GIT_OUTPUT_BYTES = 64 * 1024 * 1024
-const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true })
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 export class GitCommandError extends Error {
     args: string[]
