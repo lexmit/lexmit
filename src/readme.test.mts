@@ -18,6 +18,9 @@ const contributors = {
     uk: ['UkrainianTranslator'],
 }
 
+const START = '<!-- TRANSLATION_STATUS_START -->'
+const END = '<!-- TRANSLATION_STATUS_END -->'
+
 function target(
     locale: string,
     accepted: number,
@@ -162,32 +165,35 @@ test('Step 6 command rendering does not write README.md', () => {
     }
 })
 
-test('simulated Step 7 replacement is idempotent and preserves exactly one guide and marker pair', () => {
-    const fixture = [
-        'before sentinel',
-        '<!-- TRANSLATION_STATUS_START -->',
-        'old generated content',
-        '<!-- TRANSLATION_STATUS_END -->',
+test('replacement is idempotent and keeps all text outside the markers', () => {
+    const before = 'before sentinel\n'
+    // This guide sentence belongs to the project even though it also appears in the table.
+    const after = [
+        '',
         '',
         'To improve an existing language or add a new one, follow the',
-        '[translation guide](docs/contributing/translating.md).',
+        '[translation guide](docs/contributing/translating.md). More advice.',
         'after sentinel',
     ].join('\n')
-    const first = replaceTranslationTable(fixture, render(), FIXTURE_LAYOUT)
-    const second = replaceTranslationTable(first, render(), FIXTURE_LAYOUT)
-    assert.equal(second, first)
-    assert.equal(
-        (first.match(/\[translation guide\]\(docs\/contributing\/translating\.md\)/gu) ?? [])
-            .length,
-        1
-    )
-    assert.equal((first.match(/<!-- TRANSLATION_STATUS_START -->/gu) ?? []).length, 1)
-    assert.equal((first.match(/<!-- TRANSLATION_STATUS_END -->/gu) ?? []).length, 1)
-    assert.match(first, /before sentinel[\s\S]*after sentinel/u)
-    const guide = first.indexOf('[translation guide](docs/contributing/translating.md)')
-    const end = first.indexOf('<!-- TRANSLATION_STATUS_END -->')
-    assert.ok(guide < end)
-    assert.ok(end - guide < 200)
+    const readme = `${before}${START}\nold generated content\n${END}${after}`
+    const first = replaceTranslationTable(readme, render())
+    assert.equal(replaceTranslationTable(first, render()), first)
+    assert.ok(first.startsWith(`${before}${START}\n`))
+    assert.ok(first.endsWith(`\n${END}${after}`))
+    assert.doesNotMatch(first, /old generated content/u)
+})
+
+test('a README that mentions a marker outside the pair is refused, not guessed', () => {
+    for (const readme of [
+        `\`\`\`md\n${START}\n\`\`\`\nprose\n${START}\n${END}\n`,
+        `Use \`${START}\`. prose\n${START}\n${END}\n`,
+        `${START}\nold\nprose \`${END}\`\n`,
+        `${START}\nold\n${END} <!-- stop -->\nprose\n${END}\n`,
+        `${START}\nprose\u2028${END}\n`,
+        'prose\n',
+    ]) {
+        assert.throws(() => replaceTranslationTable(readme, 'table'), /TRANSLATION_STATUS/u, readme)
+    }
 })
 
 test('dynamic alt values are escaped through the production image serializer', () => {
@@ -254,6 +260,6 @@ test('without a translation guide the table has no guide paragraph', () => {
     assert.match(rendered, /<\/div>$/u)
 
     const readme = '# x\n\n<!-- TRANSLATION_STATUS_START -->\n<!-- TRANSLATION_STATUS_END -->\n'
-    const once = replaceTranslationTable(readme, rendered, layout)
-    assert.equal(replaceTranslationTable(once, rendered, layout), once)
+    const once = replaceTranslationTable(readme, rendered)
+    assert.equal(replaceTranslationTable(once, rendered), once)
 })

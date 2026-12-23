@@ -81,6 +81,9 @@ test('reports the reason for every invalid shape of status markers', () => {
         [`${START}\n${START}\n${END}`, /duplicate.*start/iu],
         [`${START}\n${END}\n${END}`, /duplicate.*end/iu],
         [`${END}\n${START}`, /end.*before.*start/iu],
+        [`${START}${END}`, /alone on its line/iu],
+        [`> ${START}\n> ${END}`, /alone on its line/iu],
+        [`${START}\n\nEnds at ${END}.`, /alone on its line/iu],
     ] as const
     for (const [text, reason] of cases) {
         const result = addStatusMarkers(text)

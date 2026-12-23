@@ -140,6 +140,9 @@ Mark where the status table goes in your README:
 <!-- TRANSLATION_STATUS_END -->
 ```
 
+Put each marker on a line by itself, exactly once in that file. lexmit replaces everything between
+the markers, so it stops with an error if it can't tell which pair to use.
+
 The bot writes one status image per language into `statusAssetDir`, plus the three legend images
 in its `legend` folder. Give it a folder of its own: lexmit removes any SVG directly inside it
 that no longer corresponds to a locale. Other files in `legend` are left alone.

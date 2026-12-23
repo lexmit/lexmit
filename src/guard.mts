@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { TARGET_VALUE_KIND } from './runtime.mts'
 import { lexmitConfig, type ResolvedConfig } from './config.mts'
 import { createGitAdapter } from './git.mts'
+import { findStatusBlock } from './init-files.mts'
 import { snapshotFromBundles } from './history.mts'
 import { LEGEND_STATES } from './svg.mts'
 
@@ -24,9 +25,6 @@ type WriterOptions = {
 // Machine identity cannot prove that only derived markers and presentation files changed.
 
 const SOURCE_LOCALE = 'en'
-
-const README_START = '<!-- TRANSLATION_STATUS_START -->'
-const README_END = '<!-- TRANSLATION_STATUS_END -->'
 
 function legendPaths(statusAssetDir: string) {
     return new Set(LEGEND_STATES.map((state) => `${statusAssetDir}/legend/${state}.svg`))
@@ -122,12 +120,11 @@ export function checkLocalePayloads(
 }
 
 function generatedBlock(text: string, label: string) {
-    const start = text.indexOf(README_START)
-    const end = text.indexOf(README_END)
-    if (start === -1 || end === -1 || end < start) {
+    const block = findStatusBlock(text)
+    if (block === undefined || 'error' in block) {
         throw new Error(`${label} does not contain one generated translation block`)
     }
-    return { before: text.slice(0, start), after: text.slice(end + README_END.length) }
+    return { before: text.slice(0, block.start), after: text.slice(block.end) }
 }
 
 export function checkReadmeProse(before: string, after: string) {

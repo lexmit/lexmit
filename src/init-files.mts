@@ -24,6 +24,29 @@ export function renderConfigFile(config: InitConfig): string {
     return text
 }
 
+// We replace everything between the markers, so reject repeated markers anywhere in the file.
+export function findStatusBlock(
+    text: string
+): { start: number; end: number } | { error: string } | undefined {
+    const start = text.indexOf(START_MARKER)
+    const end = text.indexOf(END_MARKER)
+    if (start === -1 && end === -1) return undefined
+    if (start !== text.lastIndexOf(START_MARKER)) {
+        return { error: 'Duplicate TRANSLATION_STATUS_START markers' }
+    }
+    if (end !== text.lastIndexOf(END_MARKER)) {
+        return { error: 'Duplicate TRANSLATION_STATUS_END markers' }
+    }
+    if (start === -1) return { error: 'Missing TRANSLATION_STATUS_START marker' }
+    if (end === -1) return { error: 'Missing TRANSLATION_STATUS_END marker' }
+    if (end < start) return { error: 'END marker appears before START marker' }
+    const lines = text.split('\n').map((line) => line.trim())
+    if (!lines.includes(START_MARKER) || !lines.includes(END_MARKER)) {
+        return { error: 'Each TRANSLATION_STATUS marker must be alone on its line' }
+    }
+    return { start: start + START_MARKER.length, end }
+}
+
 export function addStatusMarkers(
     text: string | null
 ):
@@ -33,9 +56,8 @@ export function addStatusMarkers(
     const section = ['## Translations', '', START_MARKER, END_MARKER, ''].join(eol)
     if (text === null) return { status: 'created', text: section }
 
-    const start = text.indexOf(START_MARKER)
-    const end = text.indexOf(END_MARKER)
-    if (start === -1 && end === -1) {
+    const block = findStatusBlock(text)
+    if (block === undefined) {
         // Preserve the existing lines, including Markdown hard breaks, up to the trailing blanks.
         const lines = text.split('\n')
         while (lines.at(-1)?.trim() === '') lines.pop()
@@ -43,16 +65,7 @@ export function addStatusMarkers(
         return { status: 'added', text: content ? `${content}${eol}${eol}${section}` : section }
     }
 
-    if (start !== text.lastIndexOf(START_MARKER)) {
-        return { status: 'invalid', reason: 'Duplicate TRANSLATION_STATUS_START markers' }
-    }
-    if (end !== text.lastIndexOf(END_MARKER)) {
-        return { status: 'invalid', reason: 'Duplicate TRANSLATION_STATUS_END markers' }
-    }
-    if (start === -1)
-        return { status: 'invalid', reason: 'Missing TRANSLATION_STATUS_START marker' }
-    if (end === -1) return { status: 'invalid', reason: 'Missing TRANSLATION_STATUS_END marker' }
-    if (end < start) return { status: 'invalid', reason: 'END marker appears before START marker' }
+    if ('error' in block) return { status: 'invalid', reason: block.error }
     return { status: 'present', text }
 }
 

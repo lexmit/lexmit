@@ -163,6 +163,11 @@ test('README prose outside the generated block must survive', () => {
     )
 })
 
+test('a README with a second marker is refused, because the text between could be lost', () => {
+    const base = `<!-- TRANSLATION_STATUS_START -->\nProse.\n${README('old table')}`
+    assert.throws(() => checkReadmeProse(base, README('new table')), /one generated/u)
+})
+
 test('an ordinary bot tree passes the guard end to end', () => {
     withRepo((fixture) => {
         writeFileSync(

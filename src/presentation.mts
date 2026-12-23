@@ -83,7 +83,7 @@ export function buildI18nPresentationPlan({
         throw new Error(`README not found at ${readmePath}`)
     }
     const table = buildTranslationTable(inspection, contributors, summaries, layout)
-    const expectedReadme = replaceTranslationTable(currentReadme, table, layout)
+    const expectedReadme = replaceTranslationTable(currentReadme, table)
     const readme = {
         path: readmePath,
         current: currentReadme,
