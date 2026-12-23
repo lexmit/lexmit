@@ -37,6 +37,7 @@ export function gitLocaleReader(root: string, localeDir: string): ReadLocale {
             cwd: root,
             encoding: 'utf8',
             env: gitEnv(),
+            maxBuffer: Infinity,
         })
     }
 }

@@ -13,7 +13,6 @@ type ExecError = Error & { status?: number | null; stdout?: Buffer; stderr?: Buf
 type GitCounters = { gitCalls: number; blobLoads: number }
 type BlobObservation = string | GitBlobDecodeError
 
-const MAX_GIT_OUTPUT_BYTES = 64 * 1024 * 1024
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 export class GitCommandError extends Error {
@@ -108,7 +107,7 @@ export function createGitRunner(cwd: string): GitRunner {
                 cwd,
                 env: gitEnv(),
                 input,
-                maxBuffer: MAX_GIT_OUTPUT_BYTES,
+                maxBuffer: Infinity,
                 stdio: ['pipe', 'pipe', 'pipe'],
             })
             return { status: 0, stdout, stderr: Buffer.alloc(0) }
