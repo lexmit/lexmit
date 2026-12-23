@@ -193,6 +193,37 @@ test('source return clears only source-triggered Pending', () => {
     assert.deepEqual(operationKinds(plan), [SYNC_OPERATION.SOURCE_RETURN_CLEARED])
 })
 
+test('English returning to an accepted wording needs no marker and no bot run between', () => {
+    const accepted = [
+        { en: { k: 'A' }, de: { k: 'X' } },
+        { en: { k: 'B' }, de: { k: '? X' } },
+        { en: { k: 'B' }, de: { k: 'X' } },
+    ]
+    const returned = { en: { k: 'A' }, de: { k: 'X' } }
+    for (const between of [[], [{ en: { k: 'C' }, de: { k: 'X' } }]]) {
+        withRepository((dir) => {
+            const revisions = [...accepted, ...between, returned]
+            const [baseline] = revisions.map((locales) => commitLocales(dir, locales, 'step'))
+            const result = synchronizeI18n(syncOptions(dir, baseline!))
+            assert.deepEqual(result.written, [])
+            const entry = summarizeHistory(result.finalHistory).locales.get('de')!.entries.get('k')!
+            assert.equal(entry.effectiveState, 'accepted')
+            assert.equal(entry.checkpoint?.revision, baseline)
+        })
+    }
+})
+
+test('a marker written by hand after English left and came back is kept', () => {
+    const plan = planFor([
+        { en: { k: 'A' }, de: { k: 'X' } },
+        { en: { k: 'A' }, de: { k: 'Y' } },
+        { en: { k: 'B' }, de: { k: 'Y' } },
+        { en: { k: 'A' }, de: { k: 'Y' } },
+        { en: { k: 'A' }, de: { k: '? X' } },
+    ])
+    assert.equal(localePlan(plan).bundle.k, '? X')
+})
+
 test('explicit review remains Pending even when its accepted pair is current', () => {
     const plan = planFor([
         { en: { value: 'B' }, de: { value: 'X' } },
