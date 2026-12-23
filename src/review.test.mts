@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import {
+import fs, {
     existsSync,
     mkdirSync,
     mkdtempSync,
@@ -100,7 +100,7 @@ function reviewOptions(directory: string, baseline: string, extra = {}) {
     }
 }
 
-async function withRepository(run: (directory: string) => unknown) {
+async function withRepository<T>(run: (directory: string) => T | Promise<T>) {
     const directory = createRepository()
     try {
         return await run(directory)
@@ -232,6 +232,7 @@ for (const [form, committedValue, editedValue] of [
                 const output = captureStream()
                 assert.deepEqual(
                     await reviewLocaleSession({
+                        reload: () => review,
                         review,
                         ask: scriptedAnswers(['e', editedValue, '']),
                         stdout: output.stream,
@@ -580,14 +581,17 @@ test('multi-entry session saves Keep and Edit incrementally while Skip remains P
 async function captureReviewTranscript(directory: string, baseline: string, answers: string[]) {
     const stdout = captureStream()
     const stderr = captureStream()
-    const stdin = Readable.from(
-        (async function* () {
-            for (const answer of answers) {
+    const stdin = Object.assign(
+        Readable.from(
+            (async function* () {
+                for (const answer of answers) {
+                    await setImmediate()
+                    yield `${answer}\n`
+                }
                 await setImmediate()
-                yield `${answer}\n`
-            }
-            await setImmediate()
-        })()
+            })()
+        ),
+        { isTTY: true }
     )
     const cwd = process.cwd()
     const noColor = process.env.NO_COLOR
@@ -878,6 +882,227 @@ test('input ending mid-review stops with saved decisions instead of hanging', as
         assert.match(stdout.value(), /Review interrupted: 0 edited, 1 kept\./)
         assert.match(stderr.value(), /Input ended before the session finished/)
         assert.deepEqual(readLocale(directory, 'de'), { first: 'X', second: '? Y' })
+    })
+})
+
+type Change = (directory: string) => void
+
+// Three keys wait for review. A step can change the repository while its prompt is open.
+async function reviewWhile(steps: [answer: string, change?: Change][], extra = {}) {
+    return withRepository(async (directory) => {
+        const baseline = commitLocales(
+            directory,
+            { en: { a: 'A', b: 'B', c: 'C' }, de: { a: 'X', b: 'Y', c: 'Z' } },
+            'baseline'
+        )
+        commitLocales(
+            directory,
+            { en: { a: 'A2', b: 'B2', c: 'C2' }, de: { a: '? X', b: '? Y', c: '? Z' } },
+            'pending'
+        )
+        const stdout = captureStream()
+        const stderr = captureStream()
+        let step = 0
+        const status = await runI18nReview(['de'], {
+            ...reviewOptions(directory, baseline),
+            ask: async () => {
+                assert.ok(step < steps.length, 'review requested an unexpected answer')
+                const [answer, change] = steps[step]!
+                step += 1
+                change?.(directory)
+                return answer
+            },
+            stdout: stdout.stream,
+            stderr: stderr.stream,
+            ...extra,
+        })
+        const locale = readFileSync(join(directory, LOCALE_DIR, 'de.json'), 'utf8')
+        return { status, stdout: stdout.value(), stderr: stderr.value(), locale }
+    })
+}
+
+test('review keeps edits and commits made while a prompt is open', async () => {
+    const result = await reviewWhile([
+        ['k'],
+        [
+            'k',
+            (directory) =>
+                commitLocales(directory, { de: { a: 'X', b: '? Y', c: 'Neu' } }, 'elsewhere'),
+        ],
+    ])
+    assert.equal(result.stderr, '')
+    assert.equal(result.status, 0)
+    assert.deepEqual(JSON.parse(result.locale), { a: 'X', b: 'Y', c: 'Neu' })
+})
+
+for (const [name, change] of [
+    [
+        'its English changes',
+        (directory) => writeLocales(directory, { en: { a: 'A2', b: 'B3', c: 'C2' } }),
+    ],
+    [
+        'its translation changes',
+        (directory) => writeLocales(directory, { de: { a: 'X', b: '? Anna', c: '? Z' } }),
+    ],
+    [
+        // The files stay the same, but B2 is now the English that was last accepted.
+        'its last accepted English changes',
+        (directory) => {
+            const { en, de } = { en: readLocale(directory, 'en'), de: readLocale(directory, 'de') }
+            commitLocales(directory, { de: { ...de, b: 'Y2' } }, 'accept')
+            commitLocales(directory, { en: { ...en, b: 'B4' }, de: { ...de, b: '? Y2' } }, 'again')
+            writeLocales(directory, { en, de })
+        },
+    ],
+] satisfies [string, Change][]) {
+    test(`review saves nothing and returns the answer if ${name} during the prompt`, async () => {
+        let changed = ''
+        const result = await reviewWhile([
+            ['k'],
+            ['e'],
+            [
+                'Neu',
+                (directory) => {
+                    change(directory)
+                    changed = readFileSync(join(directory, LOCALE_DIR, 'de.json'), 'utf8')
+                },
+            ],
+        ])
+        assert.equal(result.status, 1)
+        assert.match(result.stderr, /'b' changed while it was being reviewed\./)
+        assert.match(result.stderr, /\nNot saved:\n {2}b: Neu\nRun lexmit review de again\.\n$/)
+        assert.match(result.stdout, /Review interrupted: 0 edited, 1 kept\./)
+        assert.equal(result.locale, changed)
+    })
+}
+
+test('review shows current text and passes over entries settled meanwhile', async () => {
+    const result = await reviewWhile([
+        [
+            's',
+            (directory) =>
+                writeLocales(directory, {
+                    en: { a: 'A2', b: 'B2', c: 'C3' },
+                    de: { a: '? X', b: 'Fertig', c: '? Z3' },
+                }),
+        ],
+        ['k'],
+    ])
+    assert.equal(result.stderr, '')
+    assert.match(
+        result.stdout,
+        /\[3\/3\] c\n[^[]*Current English:\n {2}C3\n[^[]*Current target:\n {2}Z3\n/
+    )
+    assert.doesNotMatch(result.stdout, /\[2\/3\]/)
+    assert.deepEqual(JSON.parse(result.locale), { a: '? X', b: 'Fertig', c: 'Z3' })
+})
+
+for (const [name, change, message] of [
+    [
+        'de.json changes',
+        (directory) => writeLocales(directory, { de: { a: 'Anna' } }),
+        /de\.json changed before it could be saved\./,
+    ],
+    [
+        'en.json changes',
+        (directory) => writeLocales(directory, { en: { a: 'A3', b: 'B2', c: 'C2' } }),
+        /en\.json changed before it could be saved\./,
+    ],
+    [
+        'HEAD moves',
+        (directory) => git(directory, ['commit', '-q', '--allow-empty', '-m', 'elsewhere']),
+        /HEAD moved before the save\./,
+    ],
+] satisfies [string, Change, RegExp][]) {
+    test(`review does not replace the locale if ${name} before the rename`, async (t) => {
+        let directory = ''
+        let expected = ''
+        const write = fs.writeFileSync
+        t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof write>) => {
+            write(...args)
+            if (!String(args[0]).endsWith('.tmp')) return
+            change(directory)
+            expected = readFileSync(join(directory, LOCALE_DIR, 'de.json'), 'utf8')
+        })
+        const result = await reviewWhile([['k', (current) => (directory = current)]])
+        t.mock.restoreAll()
+        assert.equal(result.status, 1)
+        assert.match(result.stderr, message)
+        assert.equal(result.locale, expected)
+    })
+}
+
+for (const [name, lines, message] of [
+    ['an unknown choice', 'k\nx\nk\nk\n', /'x' is not a choice\./],
+    ['an invalid target', 'k\ne\n? Neu\nk\nk\n', /The target is invalid\./],
+] satisfies [string, string, RegExp][]) {
+    test(`review stops piped answers after ${name}`, async () => {
+        const result = await reviewWhile([], { ask: undefined, stdin: Readable.from([lines]) })
+        assert.equal(result.status, 1)
+        assert.match(result.stderr, message)
+        assert.match(result.stderr, /Piped answers after this one were not used\./)
+        assert.deepEqual(JSON.parse(result.locale), { a: 'X', b: '? Y', c: '? Z' })
+    })
+}
+
+test('review stops piped answers after an unavailable Keep', async () => {
+    await withRepository(async (directory) => {
+        const baseline = commitLocales(
+            directory,
+            { en: { a: 'A', b: 'B' }, de: { a: 'X', b: 'Y' } },
+            'baseline'
+        )
+        commitLocales(
+            directory,
+            { en: { a: '{n} A', b: 'B2' }, de: { a: '? X', b: '? Y' } },
+            'pending'
+        )
+        const stderr = captureStream()
+        const status = await runI18nReview(['de'], {
+            ...reviewOptions(directory, baseline),
+            stdin: Readable.from(['k\nk\nk\n']),
+            stdout: captureStream().stream,
+            stderr: stderr.stream,
+        })
+        assert.equal(status, 1)
+        assert.match(stderr.value(), /Keep is unavailable\. Piped answers after this one/)
+        assert.deepEqual(readLocale(directory, 'de'), { a: '? X', b: '? Y' })
+    })
+})
+
+test('review uses every piped line and stops when an entry changes meanwhile', async () => {
+    const all = await reviewWhile([], {
+        ask: undefined,
+        stdin: Readable.from(['k\ne\nNeu\ns\n']),
+    })
+    assert.equal(all.stderr, '')
+    assert.deepEqual(JSON.parse(all.locale), { a: 'X', b: 'Neu', c: '? Z' })
+
+    await withRepository(async (directory) => {
+        const baseline = commitLocales(
+            directory,
+            { en: { a: 'A', b: 'B' }, de: { a: 'X', b: 'Y' } },
+            'baseline'
+        )
+        const pending = { en: { a: 'A2', b: 'B2' }, de: { a: '? X', b: '? Y' } }
+        commitLocales(directory, pending, 'pending')
+        let output = ''
+        const stderr = captureStream()
+        const status = await runI18nReview(['de'], {
+            ...reviewOptions(directory, baseline),
+            stdin: Readable.from(['s\nk\n']),
+            stdout: {
+                write(text: string) {
+                    output += text
+                    if (!output.endsWith('> ')) return
+                    writeLocales(directory, { en: { ...pending.en, b: 'B3' } })
+                },
+            },
+            stderr: stderr.stream,
+        })
+        assert.equal(status, 1)
+        assert.match(stderr.value(), /'b' changed\. Piped answers after this one/)
+        assert.deepEqual(readLocale(directory, 'de'), pending.de)
     })
 })
 
@@ -1368,6 +1593,7 @@ test('the review header shows the locale path with forward slashes', async () =>
         })
         const stdout = captureStream()
         await reviewLocaleSession({
+            reload: () => review,
             // Mimic Windows path.relative on Linux with one backslash between the parts.
             review: { ...review, localePath: join(process.cwd(), 'i18n\\de.json') },
             ask: scriptedAnswers(['s']),
@@ -1400,6 +1626,7 @@ test('session core accepts an injected writer and scripted actions without stdin
         )
         const stdout = captureStream()
         const counts = await reviewLocaleSession({
+            reload: () => review,
             review,
             ask: scriptedAnswers(['s']),
             stdout: stdout.stream,

@@ -214,19 +214,21 @@ test('translate and review sessions expose paths, counters, and completion count
     })
 
     const stdout = stream()
+    const review = {
+        locale: { id: 'de', bundle: { key: '? X' } },
+        localePath: 'apps/desktop/src/renderer/src/i18n/de.json',
+        candidates: [
+            {
+                ...reviewCandidate('key'),
+                lastAcceptedSourceText: 'A',
+                currentSourceText: 'B',
+                materialized: false,
+            },
+        ],
+    }
     const result = await reviewLocaleSession({
-        review: {
-            locale: { id: 'de', bundle: { key: '? X' } },
-            localePath: 'apps/desktop/src/renderer/src/i18n/de.json',
-            candidates: [
-                {
-                    ...reviewCandidate('key'),
-                    lastAcceptedSourceText: 'A',
-                    currentSourceText: 'B',
-                    materialized: false,
-                },
-            ],
-        },
+        review,
+        reload: () => review,
         ask: async () => 's',
         stdout: stdout.stream,
         write: () => {},
@@ -283,6 +285,7 @@ test('review reports saved, skipped, and remaining for mixed decisions', async (
     const answers = ['e', 'Bear {name}', 'k', 's']
     const result = await reviewLocaleSession({
         review: reviewFixture(candidates),
+        reload: () => reviewFixture(candidates),
         ask: async () => answers.shift()!,
         stdout: stdout.stream,
         write: (_path, bundle) => writes.push(bundle),
@@ -305,6 +308,7 @@ test('review interruption preserves prior decisions and reports remaining work',
     await assert.rejects(
         reviewLocaleSession({
             review: reviewFixture(candidates),
+            reload: () => reviewFixture(candidates),
             ask: async () => {
                 answer += 1
                 if (answer === 1) return 'e'
@@ -328,6 +332,7 @@ test('incompatible Keep remains unavailable and is not saved', async () => {
     const answers = ['k', 's']
     const result = await reviewLocaleSession({
         review: reviewFixture([candidate]),
+        reload: () => reviewFixture([candidate]),
         ask: async () => answers.shift()!,
         stdout: stdout.stream,
         write: () => assert.fail('incompatible Keep must not write'),
@@ -366,8 +371,10 @@ test('review and translate rich displays highlight foundation placeholders', asy
     const reviewOutput = stream()
     reviewOutput.stream.isTTY = true
     const reviewAnswers = ['s']
+    const review = { ...reviewFixture([reviewCandidate('key')]), localePath: 'de.json' }
     await reviewLocaleSession({
-        review: { ...reviewFixture([reviewCandidate('key')]), localePath: 'de.json' },
+        review,
+        reload: () => review,
         ask: async () => reviewAnswers.shift()!,
         stdout: reviewOutput.stream,
         env: { TERM: 'xterm' },

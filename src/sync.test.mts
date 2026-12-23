@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import {
+import fs, {
     existsSync,
     mkdirSync,
     mkdtempSync,
@@ -903,3 +903,29 @@ test('CLI reports an injected writer failure with exit 1', () => {
         assert.match(error, /injected writer failure/)
     })
 })
+
+for (const changed of ['de', 'en']) {
+    test(`sync does not replace a locale if ${changed}.json changes before the rename`, (t) => {
+        withRepository((directory) => {
+            const baseline = commitLocales(
+                directory,
+                { en: { a: 'A' }, de: { a: 'X' }, fr: { a: 'F' } },
+                'baseline'
+            )
+            writeLocales(directory, { en: { a: 'A2' } })
+            const write = fs.writeFileSync
+            t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof write>) => {
+                write(...args)
+                if (String(args[0]).endsWith('.de.json.tmp')) {
+                    writeLocales(directory, { [changed]: { a: 'Anna' } })
+                }
+            })
+            assert.throws(
+                () => synchronizeI18n(syncOptions(directory, baseline)),
+                new RegExp(`${changed}\\.json changed before it could be saved\\.`)
+            )
+            t.mock.restoreAll()
+            assert.deepEqual(readLocale(directory, 'de'), { a: changed === 'de' ? 'Anna' : 'X' })
+        })
+    })
+}

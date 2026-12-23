@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import fs, {
+    existsSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import test from 'node:test'
-import { setImmediate } from 'node:timers/promises'
+import { setImmediate, setTimeout } from 'node:timers/promises'
 import { FIXTURE_LAYOUT } from './fixtures/layout.mts'
 import { formatMissingReport, inspectLocales, runCheckI18n, runI18nCli } from './translate.mts'
 import {
@@ -1262,14 +1269,17 @@ German translation (Enter to skip):
         await withLocalesAsync({ 'en.json': source, 'de.json': {} }, async (directory) => {
             const stdout = captureStream()
             const stderr = captureStream()
-            const stdin = Readable.from(
-                (async function* () {
-                    for (const answer of answers) {
+            const stdin = Object.assign(
+                Readable.from(
+                    (async function* () {
+                        for (const answer of answers) {
+                            await setImmediate()
+                            yield `${answer}\n`
+                        }
                         await setImmediate()
-                        yield `${answer}\n`
-                    }
-                    await setImmediate()
-                })()
+                    })()
+                ),
+                { isTTY: true }
             )
             const cwd = process.cwd()
             process.chdir(directory)
@@ -1316,6 +1326,278 @@ test('input ending mid-translation stops with saved progress instead of hanging'
             })
         }
     )
+})
+
+type Change = (directory: string) => void
+
+function put(directory: string, id: string, bundle: unknown) {
+    writeFileSync(join(directory, `${id}.json`), `${JSON.stringify(bundle, null, 4)}\n`)
+}
+
+// A step can change the files while its prompt is open.
+async function translateWhile(
+    files: Record<string, unknown>,
+    steps: [answer: string, change?: Change][]
+) {
+    let result = { status: -1, stdout: '', stderr: '', locale: '' }
+    await withLocalesAsync(files, async (directory) => {
+        const stdout = captureStream()
+        const stderr = captureStream()
+        let step = 0
+        const status = await runI18nCli(['--translate', 'de'], {
+            ask: async () => {
+                assert.ok(step < steps.length, 'interactive session requested an unexpected answer')
+                const [answer, change] = steps[step]!
+                step += 1
+                change?.(directory)
+                return answer
+            },
+            i18nDir: directory,
+            stdout: stdout.stream,
+            stderr: stderr.stream,
+        })
+        assert.equal(step, steps.length)
+        const path = join(directory, 'de.json')
+        const locale = existsSync(path) ? readFileSync(path, 'utf8') : ''
+        result = { status, stdout: stdout.value(), stderr: stderr.value(), locale }
+    })
+    return result
+}
+
+test('translate keeps edits made while a prompt is open', async () => {
+    const result = await translateWhile(
+        { 'en.json': { a: 'Open', b: 'Save', c: 'Quit' }, 'de.json': { c: 'Ende' } },
+        [
+            ['Oeffnen'],
+            ['Speichern', (directory) => put(directory, 'de', { a: 'Öffnen', c: 'Beenden' })],
+        ]
+    )
+    assert.equal(result.status, 0)
+    assert.deepEqual(JSON.parse(result.locale), { a: 'Öffnen', b: 'Speichern', c: 'Beenden' })
+})
+
+for (const [name, change, message] of [
+    [
+        'its English changes',
+        (directory) => put(directory, 'en', { a: 'Open', b: 'Close' }),
+        /The English for 'b' changed\./,
+    ],
+    [
+        'someone else translates it',
+        (directory) => put(directory, 'de', { a: 'Öffnen', b: 'Sichern' }),
+        /'b' was translated in the meantime\./,
+    ],
+    [
+        'the locale file breaks',
+        (directory) => writeFileSync(join(directory, 'de.json'), '{"a":'),
+        /invalid JSON/,
+    ],
+    [
+        'the locale file is deleted',
+        (directory) => rmSync(join(directory, 'de.json')),
+        /Locale 'de' does not exist\./,
+    ],
+    [
+        'English is deleted',
+        (directory) => rmSync(join(directory, 'en.json')),
+        /^lexmit translate: Source locale 'en\.json' is missing/,
+    ],
+] satisfies [string, Change, RegExp][]) {
+    test(`translate saves nothing and returns the answer if ${name} during the prompt`, async () => {
+        let changed = ''
+        const result = await translateWhile(
+            { 'en.json': { a: 'Open', b: 'Save' }, 'de.json': {} },
+            [
+                ['Öffnen'],
+                [
+                    'Speichern',
+                    (directory) => {
+                        change(directory)
+                        const path = join(directory, 'de.json')
+                        changed = existsSync(path) ? readFileSync(path, 'utf8') : ''
+                    },
+                ],
+            ]
+        )
+        assert.equal(result.status, 1)
+        assert.match(result.stderr, message)
+        assert.match(
+            result.stderr,
+            /\nNot saved:\n {2}b: Speichern\nRun lexmit translate de again\.\n$/
+        )
+        assert.equal(result.locale, changed)
+    })
+}
+
+test('translate shows current English and passes over keys settled meanwhile', async () => {
+    const result = await translateWhile(
+        { 'en.json': { a: 'Open', b: 'Save', c: 'Quit', d: 'Help' }, 'de.json': {} },
+        [
+            [
+                '',
+                (directory) => {
+                    put(directory, 'en', { a: 'Open', c: 'Exit', d: 'Help' })
+                    put(directory, 'de', { d: 'Hilfe' })
+                },
+            ],
+            ['Beenden'],
+        ]
+    )
+    assert.equal(result.status, 0)
+    assert.match(result.stdout, /\[3\/4\] c\n\nEnglish source:\n {2}Exit\n/)
+    assert.doesNotMatch(result.stdout, /\[2\/4\]|\[4\/4\]|Quit/)
+    assert.deepEqual(JSON.parse(result.locale), { c: 'Beenden', d: 'Hilfe' })
+})
+
+test('translate passes over a form whose existing counterpart is removed', async () => {
+    const english = { a: 'Open', mod: '{n} mods', modSingle: '{n} mod' }
+    const result = await translateWhile({ 'en.json': english, 'de.json': { mod: '{n} Mods' } }, [
+        ['', (directory) => put(directory, 'de', {})],
+    ])
+    assert.equal(result.status, 0)
+    assert.equal(result.locale, '{}\n')
+})
+
+for (const command of ['translate', 'fill', 'create']) {
+    for (const changed of ['de', 'en']) {
+        test(`${command} does not replace the locale if ${changed}.json changes before the rename`, async (t) => {
+            const files = { 'en.json': { a: 'Open', b: 'Save' }, 'de.json': { b: 'Speichern' } }
+            await withLocalesAsync(files, async (directory) => {
+                const path = join(directory, 'de.json')
+                if (command === 'create') rmSync(path)
+                const theirs = { a: 'Anna' }
+                const write = fs.writeFileSync
+                t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof write>) => {
+                    write(...args)
+                    if (!String(args[0]).endsWith('.tmp')) return
+                    write(join(directory, `${changed}.json`), JSON.stringify(theirs))
+                })
+                const before = existsSync(path) ? readFileSync(path, 'utf8') : null
+                const stderr = captureStream()
+                const status = await runI18nCli([`--${command}`, 'de'], {
+                    ask: promptAnswers('Öffnen'),
+                    i18nDir: directory,
+                    stdout: captureStream().stream,
+                    stderr: stderr.stream,
+                })
+                t.mock.restoreAll()
+                assert.equal(status, 1)
+                assert.ok(
+                    stderr.value().includes(`${changed}.json changed before it could be saved.`)
+                )
+                const after = existsSync(path) ? readFileSync(path, 'utf8') : null
+                assert.equal(after, changed === 'de' ? JSON.stringify(theirs) : before)
+                assert.deepEqual(
+                    readdirSync(directory).filter((name) => name.endsWith('.tmp')),
+                    []
+                )
+            })
+        })
+    }
+}
+
+test('translate reads no language but its own', async () => {
+    const files = { 'en.json': { a: 'Open' }, 'de.json': {}, 'not a locale.json': {} }
+    const result = await translateWhile(files, [['Öffnen']])
+    assert.equal(result.status, 0)
+    assert.deepEqual(JSON.parse(result.locale), { a: 'Öffnen' })
+})
+
+async function translatePiped(files: Record<string, unknown>, input: Readable) {
+    let result = { status: -1, stderr: '', locale: {} }
+    await withLocalesAsync(files, async (directory) => {
+        const stderr = captureStream()
+        const status = await runI18nCli(['--translate', 'de'], {
+            i18nDir: directory,
+            stdin: input,
+            stdout: captureStream().stream,
+            stderr: stderr.stream,
+        })
+        const locale = JSON.parse(readFileSync(join(directory, 'de.json'), 'utf8')) as object
+        result = { status, stderr: stderr.value(), locale }
+    })
+    return result
+}
+
+test('translate uses every piped line', async () => {
+    const files = { 'en.json': { a: 'One', b: 'Two', c: 'Three' }, 'de.json': {} }
+    const expected = { status: 0, stderr: '', locale: { a: 'Eins', c: 'Drei' } }
+    assert.deepEqual(await translatePiped(files, Readable.from(['Eins\n\nDrei\n'])), expected)
+
+    // readline takes a line feed that comes over 100 ms after its carriage return for an empty line.
+    const slow = Readable.from(
+        (async function* () {
+            yield 'Eins\r'
+            await setTimeout(150)
+            yield '\n\r\nDr'
+            yield 'ei'
+        })()
+    )
+    assert.deepEqual(await translatePiped(files, slow), expected)
+})
+
+for (const [name, lines, message] of [
+    [
+        'an invalid translation',
+        'Eins\nDateien\n{n} Dateien\nEnde\n',
+        /The translation is invalid\./,
+    ],
+    ['half a pair', 'Eins\n\n{n} Dateien\nEnde\n{n} X\n', /Only one form was given\./],
+] satisfies [string, string, RegExp][]) {
+    test(`translate stops piped answers after ${name}`, async () => {
+        const pair = name === 'half a pair'
+        const files = {
+            'en.json': {
+                a: 'One',
+                file: '{n} files',
+                ...(pair ? { fileSingle: '{n} file' } : {}),
+                quit: 'Quit',
+            },
+            'de.json': {},
+        }
+        const result = await translatePiped(files, Readable.from([lines]))
+        assert.equal(result.status, 1)
+        assert.match(result.stderr, message)
+        assert.match(result.stderr, /Piped answers after this one were not used\./)
+        assert.deepEqual(result.locale, { a: 'Eins' })
+    })
+}
+
+for (const [name, change] of [
+    ['English changes', (directory) => put(directory, 'en', { a: 'One', b: 'New', c: 'Three' })],
+    ['a key is translated', (directory) => put(directory, 'de', { b: 'Zwei' })],
+] satisfies [string, Change][]) {
+    test(`translate stops piped answers when ${name} meanwhile`, async () => {
+        await withLocalesAsync(
+            { 'en.json': { a: 'One', b: 'Two', c: 'Three' }, 'de.json': {} },
+            async (directory) => {
+                let output = ''
+                const stderr = captureStream()
+                const status = await runI18nCli(['--translate', 'de'], {
+                    i18nDir: directory,
+                    stdin: Readable.from(['\nZwei\nDrei\n']),
+                    stdout: {
+                        write(text: string) {
+                            output += text
+                            if (output.endsWith('> ')) change(directory)
+                        },
+                    },
+                    stderr: stderr.stream,
+                })
+                assert.equal(status, 1)
+                assert.match(stderr.value(), /'b' changed\. Piped answers after this one/)
+                assert.doesNotMatch(readFileSync(join(directory, 'de.json'), 'utf8'), /Drei/)
+            }
+        )
+    })
+}
+
+test('Ctrl+D with redirected output stops with saved progress instead of hanging', async () => {
+    const input = Object.assign(Readable.from(['Eins\n']), { isTTY: true })
+    const result = await translatePiped({ 'en.json': { a: 'One', b: 'Two' }, 'de.json': {} }, input)
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /Input ended before the session finished/)
+    assert.deepEqual(result.locale, { a: 'Eins' })
 })
 
 test('translate ignores pending entries and prompts only untranslated work', async () => {
