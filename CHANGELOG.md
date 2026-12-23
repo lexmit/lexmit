@@ -8,6 +8,12 @@ GitHub Release notes, so entries are written for someone upgrading.
 ### Changed
 
 - Bundled the CLI and runtime, reducing the npm package to six files.
+- verify --staged fails unless the config is staged or committed.
+- Each README status marker must appear once, alone on its line.
+
+### Added
+
+- Added lexmit --help and -h.
 
 ### Fixed
 
@@ -16,6 +22,11 @@ GitHub Release notes, so entries are written for someone upgrading.
 - Fixed credits failing on bad values repaired in a later commit.
 - Fixed translate, review, sync and fill overwriting newer edits.
 - Fixed translate and review dropping piped answers.
+- Fixed verify --staged using unstaged config edits.
+- Fixed the bot deleting README text near a repeated marker.
+- Fixed check running sync, fill and create when given their flags.
+- Fixed init refusing a translation guide beside the locale files.
+- Fixed inherited Git pathspec settings hiding translation history.
 
 ## 0.5.0
 
