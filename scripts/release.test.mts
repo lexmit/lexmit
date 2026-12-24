@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
-import { bumpVersion, releaseChangelog } from './release.mts'
+import { bumpVersion, release, releaseChangelog } from './release.mts'
 
 test('versions bump by the requested part and reset the lower parts', () => {
     assert.equal(bumpVersion('0.1.0', 'patch'), '0.1.1')
@@ -51,4 +55,32 @@ test('a release with nothing under Unreleased is refused', () => {
         /Unreleased section in CHANGELOG\.md is empty/u
     )
     assert.throws(() => releaseChangelog('# Changelog\n', '0.1.1'), /no "## Unreleased"/u)
+})
+
+test('an existing tag stops the release before anything changes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lexmit-release-'))
+    const git = (...args: string[]) =>
+        execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim()
+    const cwd = process.cwd()
+    try {
+        git('init', '-q', '-b', 'main')
+        git('config', 'user.name', 'Release Test')
+        git('config', 'user.email', 'release@example.test')
+        git('config', 'commit.gpgsign', 'false')
+        git('config', 'tag.gpgsign', 'false')
+        writeFileSync(join(dir, 'package.json'), '{\n    "version": "0.1.0"\n}\n')
+        writeFileSync(join(dir, 'CHANGELOG.md'), '# Changelog\n\n## Unreleased\n\n- A fix.\n')
+        git('add', '.')
+        git('commit', '-qm', 'start')
+        git('tag', '-a', 'v0.1.1', '-m', 'v0.1.1')
+        const head = git('rev-parse', 'HEAD')
+
+        process.chdir(dir)
+        assert.throws(() => release('patch'), /^Error: Tag v0\.1\.1 already exists$/u)
+        assert.equal(git('rev-parse', 'HEAD'), head)
+        assert.equal(git('status', '--porcelain'), '')
+    } finally {
+        process.chdir(cwd)
+        rmSync(dir, { recursive: true, force: true })
+    }
 })

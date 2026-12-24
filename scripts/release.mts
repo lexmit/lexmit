@@ -30,13 +30,14 @@ function git(args: string[]) {
     return execFileSync('git', args, { encoding: 'utf8' }).trim()
 }
 
-function release(part: Part) {
+export function release(part: Part) {
     if (git(['branch', '--show-current']) !== 'main') throw new Error('Release from main')
     if (git(['status', '--porcelain']) !== '') throw new Error('Commit or stash your changes first')
 
     const packageText = readFileSync('package.json', 'utf8')
     const current = (JSON.parse(packageText) as { version: string }).version
     const version = bumpVersion(current, part)
+    if (git(['tag', '--list', `v${version}`])) throw new Error(`Tag v${version} already exists`)
 
     writeFileSync('CHANGELOG.md', releaseChangelog(readFileSync('CHANGELOG.md', 'utf8'), version))
     writeFileSync(
