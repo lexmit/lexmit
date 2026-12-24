@@ -93,23 +93,22 @@ test('check refuses the flags of commands that write', () => {
     }
 })
 
-test('--version prints the package version and takes no arguments', () => {
+test('--version and -v print the package version and take no arguments', () => {
     const cli = fileURLToPath(new URL('./cli.mts', import.meta.url))
     const cwd = mkdtempSync(join(tmpdir(), 'lexmit-version-'))
     try {
-        const version = spawnSync(process.execPath, [cli, '--version'], { cwd, encoding: 'utf8' })
-        assert.deepEqual(
-            [version.status, version.stdout, version.stderr],
-            [0, `${manifest.version}\n`, '']
-        )
-        const extra = spawnSync(process.execPath, [cli, '--version', 'x'], {
-            cwd,
-            encoding: 'utf8',
-        })
-        assert.deepEqual(
-            [extra.status, extra.stdout, extra.stderr],
-            [2, '', 'Usage: lexmit --version\n']
-        )
+        for (const flag of ['--version', '-v']) {
+            const version = spawnSync(process.execPath, [cli, flag], { cwd, encoding: 'utf8' })
+            assert.deepEqual(
+                [version.status, version.stdout, version.stderr],
+                [0, `${manifest.version}\n`, '']
+            )
+            const extra = spawnSync(process.execPath, [cli, flag, 'x'], { cwd, encoding: 'utf8' })
+            assert.deepEqual(
+                [extra.status, extra.stdout, extra.stderr],
+                [2, '', 'Usage: lexmit --version\n']
+            )
+        }
     } finally {
         rmSync(cwd, { recursive: true, force: true })
     }
