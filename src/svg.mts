@@ -1,9 +1,4 @@
 import type { SourceStatusSummary, TargetStatusSummary } from './summaries.mts'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { lexmitConfig, requirePresentationLayout } from './config.mts'
-import { buildStatusSummaries } from './summaries.mts'
-import { inspectLocales } from './inspection.mts'
 
 type Summary = SourceStatusSummary | TargetStatusSummary
 type Palette = Record<'accepted' | 'review' | 'missing', string>
@@ -137,24 +132,4 @@ const LEGEND_SIZE = 12
 export function renderLegendSvg(state: (typeof STATES)[number], palette?: Partial<Palette>) {
     const fill = escapeXml(paletteValues(palette)[state])
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${LEGEND_SIZE}" height="${LEGEND_SIZE}" viewBox="0 0 ${LEGEND_SIZE} ${LEGEND_SIZE}"><rect width="${LEGEND_SIZE}" height="${LEGEND_SIZE}" fill="${fill}"/></svg>\n`
-}
-
-export function generateStatusAssets({
-    i18nDir = lexmitConfig().i18nDir,
-    outputDir = resolve(lexmitConfig().root, requirePresentationLayout().statusAssetDir),
-}: { i18nDir?: string; outputDir?: string } = {}) {
-    const inspection = inspectLocales(i18nDir)
-    const summaries = buildStatusSummaries(inspection)
-    const all = [summaries.source, ...summaries.targets]
-    mkdirSync(outputDir, { recursive: true })
-    const written = []
-    for (const summary of all) {
-        const filePath = resolve(outputDir, `${summary.locale}.svg`)
-        const svg = renderStatusSvg(summary)
-        if (!existsSync(filePath) || readFileSync(filePath, 'utf8') !== svg) {
-            writeFileSync(filePath, svg, 'utf8')
-            written.push(filePath)
-        }
-    }
-    return { outputDir, written, summaries }
 }

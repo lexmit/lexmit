@@ -125,4 +125,3 @@ export function targetFallbackLabel(count: number) {
 }
 
 export type StatusSummaries = ReturnType<typeof buildStatusSummaries>
-export type TargetStatus = ReturnType<typeof deriveTargetStatus>

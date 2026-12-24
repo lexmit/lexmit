@@ -12,7 +12,7 @@ import type { Inspection } from './inspection.mts'
 import type { BaselineReport, HistoryOptions, HistorySummary } from './history.mts'
 import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { parseTargetValue, TARGET_VALUE_KIND, UNTRANSLATED_PREFIX } from './runtime.mts'
+import { UNTRANSLATED_PREFIX } from './runtime.mts'
 import { inspectTranslationBundle, isMechanicalSyncDebt, planFilledLocale } from './current.mts'
 import {
     draftProblems,
@@ -65,10 +65,6 @@ type HistoryCandidate = {
 }
 
 export { inspectLocales, localeNativeName } from './inspection.mts'
-
-export function isUntranslatedValue(value: string) {
-    return parseTargetValue(value).kind === TARGET_VALUE_KIND.UNTRANSLATED_SCAFFOLD
-}
 
 export function formatPercentage(translated: number, total: number) {
     const percentage = Math.round((translated / total) * 1000) / 10

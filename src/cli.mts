@@ -16,18 +16,21 @@ function translatorCommand(flag: string): Command {
     return (args) => runI18nCli([flag, ...args])
 }
 
+function printVersion(args: string[]) {
+    if (args.length > 0) {
+        process.stderr.write('Usage: lexmit --version\n')
+        return 2
+    }
+    process.stdout.write(`${runningVersion()}\n`)
+    return 0
+}
+
 const COMMANDS: Record<string, Command> = {
     help: translatorCommand('--help'),
     '--help': translatorCommand('--help'),
     '-h': translatorCommand('--help'),
-    '--version': (args) => {
-        if (args.length > 0) {
-            process.stderr.write('Usage: lexmit --version\n')
-            return 2
-        }
-        process.stdout.write(`${runningVersion()}\n`)
-        return 0
-    },
+    '--version': printVersion,
+    '-v': printVersion,
     init: (args) => runInit(args),
     status: translatorCommand('--status'),
     // The shared parser also accepts flags for commands that write, so pass only the locale.
