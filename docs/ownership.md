@@ -68,9 +68,10 @@ locale file, and skips files marked with `git add -N` because Git won't commit t
   English, the hook passes but the translation stays in Review.
 - **Removing a language.** The hook blocks this to prevent accidental deletion of translations.
   To remove a language on purpose, use `git commit --no-verify`, which skips your other hooks too.
-- **Fixing a broken commit.** If lexmit can't read a locale file in the last commit, the hook blocks
-  every staged locale change, including the fix. If you haven't pushed that commit, fix the file and
-  run `git commit --amend --no-verify`, then `lexmit verify`.
+- **Fixing a broken commit.** If lexmit can't read a locale file in the last commit, the hook rejects
+  the old translations when you put them back, because history no longer proves they were accepted.
+  If you haven't pushed that commit, fix the file and run `git commit --amend --no-verify`, then
+  `lexmit verify`. Otherwise, see [Recovering from a broken commit](#recovering-from-a-broken-commit).
 
 ## Acceptance has to exist in Git
 
@@ -145,9 +146,8 @@ with incomplete evidence reported separately. History-dependent validation and m
 fail before writing when a usable target still depends on that evidence. Absence and scaffolds
 remain Missing.
 
-Malformed historical files are never repaired in code. Once a fix lands, `historyBaseline` may
-name the fixing commit if replay from there yields the same effective state for every entry.
-Otherwise the affected targets stay Review until they are accepted again.
+Malformed historical files are never repaired in code. Every replay that includes a `null` value or
+a malformed marker fails, even after a fix.
 
 An observable Edit against readable English or removal of a committed explicit review marker can
 prove fresh acceptance. Identical text on both sides of the gap, or English returning to an
@@ -159,6 +159,49 @@ Keep can remove it.
 the selected locale. Unrelated corrupt locales do not block it. `lexmit status` counts stored
 markers without replaying history. It looks up the baseline separately and still prints coverage
 if the lookup fails.
+
+### Recovering from a broken commit
+
+If `lexmit verify` still fails after you fix the files, move `historyBaseline` past the broken
+commit. A baseline accepts every unmarked translation and can't contain `? ` markers, so find the
+Reviews first. Commit the fixed files, with `--no-verify` if the hook rejects them. Check out the last
+commit where `lexmit verify` passed and run `lexmit review <locale>` for each language. It goes through
+every Review, marked or not, and shows the English it was accepted for. Skip each one, then return to
+your branch.
+
+If nothing is in Review, set `historyBaseline` to the full ID of the commit with the fixed files.
+
+Otherwise, use a seed commit:
+
+1. Start from the fixed files. For each key in Review, put back the English and the translation that
+   were last accepted, without the `? ` marker. Leave the key out of languages that accepted a newer
+   English text. Commit this seed with `git commit --no-verify`.
+2. Restore the fixed files, with a `? ` marker on every Review. Set `historyBaseline` to the full ID
+   of the seed commit, then commit.
+
+If languages accepted different English for the same key, make one seed per English text, oldest
+first. Each later seed changes the English to the next text and adds the languages that accepted it.
+Set `historyBaseline` to the first seed.
+
+`lexmit verify` fails until the last step. If you use pull requests, merge each commit in a separate
+one. If the check is required, someone has to merge the seeds past it. Read the seed's ID from the
+main branch: squash and rebase merges change it, and a merge commit replaces the seed in first-parent
+history.
+
+### Moving the locale folder
+
+The old baseline has no files in the new folder, so a move needs a new baseline too. Follow the steps
+above, but write the seed to the new folder and leave the old one in place. In step 2, also change
+`localeDir` and delete the old folder. If nothing is in Review, the seed is a copy of the current files.
+
+### Renaming a key in Review
+
+A renamed key can't start with a `? ` marker. Rename it in one commit with the last accepted English
+and translation, unmarked, and leave it out of languages that accepted a newer English text. In the
+next commit, restore the current English and the markers, and add the key to the languages you left
+out. If languages accepted different English, use one commit per English text, oldest first, before
+that last commit. This needs no new baseline, but every commit must reach the main branch. With squash
+merges or merge commits, use a pull request for each.
 
 ## What the writer checks before it commits
 
