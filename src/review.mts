@@ -16,12 +16,7 @@ import type { Inspection } from './inspection.mts'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { lexmitConfig } from './config.mts'
-import {
-    formatTargetValue,
-    placeholderTokenDifferences,
-    PENDING_PREFIX,
-    TARGET_VALUE_KIND,
-} from './runtime.mts'
+import { formatTargetValue, placeholderTokenDifferences, TARGET_VALUE_KIND } from './runtime.mts'
 import { draftProblems, placeholderNames, type DraftProblem } from './translation-work.mts'
 import { displayPath, setOwn, unchangedFiles, writeLocaleAtomically } from './files.mts'
 import { createGitAdapter } from './git.mts'
@@ -233,38 +228,6 @@ export function reviewEditProblems(candidate: Candidate, targetText: string) {
     return reviewEditFindings(candidate, targetText).map((problem) =>
         formatReviewProblem(problem, candidate.locale)
     )
-}
-
-export function applyReviewAction(
-    candidate: Candidate,
-    action: (typeof REVIEW_ACTION)[keyof typeof REVIEW_ACTION],
-    editedTarget?: string
-) {
-    if (action === REVIEW_ACTION.SKIP) {
-        return { changed: false, storedValue: `${PENDING_PREFIX}${candidate.currentTargetText}` }
-    }
-    if (action === REVIEW_ACTION.KEEP) {
-        const availability = keepAvailability(candidate)
-        if (!availability.available) {
-            if (availability.reason === 'placeholder-mismatch') {
-                throw new Error(
-                    'Keep is unavailable because the current target has incompatible placeholders'
-                )
-            }
-            throw new Error(
-                'Keep is canonically identical to the committed value, so no acceptance could be recorded. ' +
-                    acceptanceRecordingInstruction(candidate).instruction
-            )
-        }
-        return { changed: true, storedValue: candidate.currentTargetText }
-    }
-    if (action !== REVIEW_ACTION.EDIT)
-        throw new Error(`Unknown review action '${action as string}'`)
-
-    if (editedTarget === undefined) throw new Error('An Edit action requires target text')
-    const problems = reviewEditProblems(candidate, editedTarget)
-    if (problems.length > 0) throw new I18nReviewValidationError(problems)
-    return { changed: true, storedValue: editedTarget }
 }
 
 // Structural inspection cannot tell a broken translation from one whose English moved: both

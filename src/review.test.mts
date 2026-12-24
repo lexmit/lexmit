@@ -30,7 +30,6 @@ import {
     type HistoryEvent,
 } from './history-events.mts'
 import {
-    applyReviewAction,
     buildReviewCandidates,
     keepAvailability,
     planReviewAction,
@@ -204,8 +203,15 @@ for (const [form, committedValue, editedValue] of [
                 const candidate = review.candidates[0]!
                 if (committedMarker) {
                     assert.deepEqual(reviewEditProblems(candidate, editedValue), [])
-                    const action = applyReviewAction(candidate, REVIEW_ACTION.EDIT, editedValue)
-                    commitLocales(directory, { de: { value: action.storedValue } }, 'accept source')
+                    const plan = planReviewAction(
+                        review.locale.bundle as LocaleBundle,
+                        candidate,
+                        REVIEW_ACTION.EDIT,
+                        editedValue
+                    )
+                    assert.ok(plan.kind === 'write')
+                    assert.deepEqual(plan.bundle, { value: editedValue })
+                    commitLocales(directory, { de: plan.bundle }, 'accept source')
                     const history = analyzeCommittedHistory(reviewOptions(directory, baseline))
                     const entry = summarizeHistory(history).locales.get('de')!.entries.get('value')!
                     assert.equal(entry.effectiveState, 'accepted')
@@ -217,14 +223,16 @@ for (const [form, committedValue, editedValue] of [
                     reviewEditProblems(candidate, editedValue).join('\n'),
                     /canonically identical/
                 )
-                assert.throws(
-                    () => applyReviewAction(candidate, REVIEW_ACTION.EDIT, editedValue),
-                    /canonically identical/
-                )
-                assert.throws(
-                    () => applyReviewAction(candidate, REVIEW_ACTION.KEEP),
-                    /no acceptance could be recorded/
-                )
+                const bundle = review.locale.bundle as LocaleBundle
+                for (const plan of [
+                    planReviewAction(bundle, candidate, REVIEW_ACTION.EDIT, editedValue),
+                    planReviewAction(bundle, candidate, REVIEW_ACTION.KEEP),
+                ]) {
+                    assert.deepEqual(plan, {
+                        kind: 'invalid',
+                        problems: [{ code: 'no-acceptance-diff', remediation: 'sync-and-commit' }],
+                    })
+                }
                 const localePath = join(directory, LOCALE_DIR, 'de.json')
                 const before = readFileSync(localePath)
                 const indexBefore = git(directory, ['write-tree'])
@@ -297,22 +305,20 @@ test('Pending edit context shows the current target rather than the checkpoint t
 })
 
 test('Keep, Edit, and Skip have exact persisted-state semantics', () => {
+    const bundle = { value: '? X {name}' }
     const candidate = candidateFor([
         { en: { value: 'A {name}' }, de: { value: 'X {name}' } },
-        { en: { value: 'B {name}' }, de: { value: '? X {name}' } },
+        { en: { value: 'B {name}' }, de: bundle },
     ])
-    assert.deepEqual(applyReviewAction(candidate, REVIEW_ACTION.KEEP), {
-        changed: true,
-        storedValue: 'X {name}',
+    assert.deepEqual(planReviewAction(bundle, candidate, REVIEW_ACTION.KEEP), {
+        kind: 'write',
+        bundle: { value: 'X {name}' },
     })
-    assert.deepEqual(applyReviewAction(candidate, REVIEW_ACTION.EDIT, 'Y {name}'), {
-        changed: true,
-        storedValue: 'Y {name}',
+    assert.deepEqual(planReviewAction(bundle, candidate, REVIEW_ACTION.EDIT, 'Y {name}'), {
+        kind: 'write',
+        bundle: { value: 'Y {name}' },
     })
-    assert.deepEqual(applyReviewAction(candidate, REVIEW_ACTION.SKIP), {
-        changed: false,
-        storedValue: '? X {name}',
-    })
+    assert.deepEqual(planReviewAction(bundle, candidate, REVIEW_ACTION.SKIP), { kind: 'skip' })
 })
 
 test('Keep is blocked by a placeholder mismatch first, then by sync-and-commit or an explicit marker', () => {
@@ -410,12 +416,16 @@ test('an invalid Edit plan returns the review problems', () => {
 })
 
 test('Keep and Edit enforce current placeholders and ordinary target syntax', () => {
+    const bundle = { value: '? X {{name}}' }
     const candidate = candidateFor([
         { en: { value: 'A {name}' }, de: { value: 'X {name}' } },
-        { en: { value: 'B {name}' }, de: { value: '? X {{name}}' } },
+        { en: { value: 'B {name}' }, de: bundle },
     ])
     assert.equal(candidate.placeholderCompatible, false)
-    assert.throws(() => applyReviewAction(candidate, REVIEW_ACTION.KEEP), /Keep is unavailable/)
+    assert.deepEqual(planReviewAction(bundle, candidate, REVIEW_ACTION.KEEP), {
+        kind: 'invalid',
+        problems: [{ code: 'placeholder-mismatch' }],
+    })
     assert.deepEqual(reviewEditProblems(candidate, 'Y {name}'), [])
     assert.match(reviewEditProblems(candidate, 'Y {{name}}').join('\n'), /Missing placeholder/)
     assert.match(reviewEditProblems(candidate, 'Y').join('\n'), /Missing placeholder/)

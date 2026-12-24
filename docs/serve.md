@@ -120,14 +120,14 @@ lexmit supplies a `message` for display. Use `code` for program logic.
 - `entry-not-found` means no current entry matches the keys and state.
 - `source-invalid` and `locale-invalid` in Translate carry `details.issues`. A `locale-invalid`
   reply can include scaffold issues alongside the issues that blocked the locale.
-  `inspection-failed` covers failures such as unreadable English, invalid English JSON, or a
-  noncanonical locale filename elsewhere in the directory. Review and Accepted validate English
-  before history replay and check for blocking target issues after replay. Either failure returns
-  `locale-invalid` with `details.errors`. If the target file can't be read during preflight,
-  contains invalid JSON, or has duplicate or conflicting keys, they return `locale-invalid` before
-  replay with both `details.errors` and `details.issues`. Other invalid target data, such as a
-  number where a string belongs or an empty `? ` marker, can fail during history replay and return
-  `error`. A failure to read or parse English in Review or Accepted returns `error`.
+  `inspection-failed` covers failures such as unreadable English or invalid English JSON. Review and
+  Accepted validate English before history replay and check for blocking target issues after replay.
+  Either failure returns `locale-invalid` with `details.errors`. If the target file can't be read
+  during preflight, contains invalid JSON, or has duplicate or conflicting keys, they return
+  `locale-invalid` before replay with both `details.errors` and `details.issues`. Other invalid
+  target data, such as a number where a string belongs or an empty `? ` marker, can fail during
+  history replay and return `error`. A failure to read or parse English in Review or Accepted
+  returns `error`.
 - `snapshot-stale` means the supplied snapshot no longer matches or lexmit couldn't reload the
   inputs for a snapshot check before or after planning. List again before saving.
 - lexmit returns `git-failed` when a Git command fails, including during a snapshot check (for

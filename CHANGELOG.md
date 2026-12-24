@@ -7,10 +7,10 @@ GitHub Release notes, so entries are written for someone upgrading.
 
 ### Changed
 
-- Bundled the CLI and runtime, reducing the npm package to six files.
-- verify --staged fails unless the config is staged or committed.
+- Cut the unpacked npm package size from 344 KB to 180 KB.
+- Cut verify time and memory use on long translation histories.
 - Each README status marker must appear once, alone on its line.
-- Cut verify time and peak memory use on long translation histories.
+- verify --staged checks the staged config at the Git root.
 
 ### Added
 
@@ -23,16 +23,9 @@ GitHub Release notes, so entries are written for someone upgrading.
 - Fixed credits failing on bad values repaired in a later commit.
 - Fixed translate, review, sync and fill overwriting newer edits.
 - Fixed translate and review dropping piped answers.
-- Fixed verify --staged using unstaged config edits.
-- Fixed the bot deleting README text near a repeated marker.
 - Fixed check running sync, fill and create when given their flags.
 - Fixed init refusing a translation guide beside the locale files.
-- Fixed inherited Git pathspec settings hiding translation history.
-- Fixed verify, sync and review failing past 64 MiB of history.
-- Fixed credits failing on locale files over 1 MiB.
-- Fixed init failing when the file list exceeds 1 MiB.
-- Fixed verify --staged refusing valid repairs of a broken commit.
-- Fixed the bot blaming newer commits for every failed push.
+- Fixed failures on long histories, large files and long file lists.
 
 ## 0.5.0
 

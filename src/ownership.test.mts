@@ -10,7 +10,7 @@ import { HISTORY_EVENT, PENDING_PROVENANCE } from './history-events.mts'
 import { analyzeCommittedHistory, summarizeHistory, type HistoryAnalysis } from './history.mts'
 import { runI18nValidation } from './translate.mts'
 import {
-    applyReviewAction,
+    planReviewAction,
     prepareI18nReview,
     reviewEditProblems,
     REVIEW_ACTION,
@@ -345,18 +345,19 @@ test('review surfaces an unwritten Review and refuses a Keep that Git could not 
         assert.equal(before.candidates[0]!.pendingProvenance, PENDING_PROVENANCE.SOURCE_CHANGE)
 
         // Keeping here would write the bytes already committed, so no acceptance would exist.
-        assert.throws(
-            () => applyReviewAction(before.candidates[0]!, REVIEW_ACTION.KEEP),
-            /no acceptance could be recorded/u
-        )
+        const unmarked = before.locale.bundle as LocaleBundle
+        assert.deepEqual(planReviewAction(unmarked, before.candidates[0]!, REVIEW_ACTION.KEEP), {
+            kind: 'invalid',
+            problems: [{ code: 'no-acceptance-diff', remediation: 'sync-and-commit' }],
+        })
         // Nor can an Edit that retypes the committed text sneak past that.
         assert.deepEqual(reviewEditProblems(before.candidates[0]!, 'Hallo'), [
             'This is canonically identical to the committed value, so Git would record no acceptance. Run lexmit sync de and commit the review marker first.',
         ])
         // Editing writes real new text, so it needs no marker first.
         assert.deepEqual(
-            applyReviewAction(before.candidates[0]!, REVIEW_ACTION.EDIT, 'Willkommen'),
-            { changed: true, storedValue: 'Willkommen' }
+            planReviewAction(unmarked, before.candidates[0]!, REVIEW_ACTION.EDIT, 'Willkommen'),
+            { kind: 'write', bundle: { greet: 'Willkommen' } }
         )
 
         botCommit(cwd, baseline)
@@ -368,9 +369,10 @@ test('review surfaces an unwritten Review and refuses a Keep that Git could not 
             localeId: 'de',
         })
         assert.equal(after.candidates[0]!.materialized, true)
-        assert.deepEqual(applyReviewAction(after.candidates[0]!, REVIEW_ACTION.KEEP), {
-            changed: true,
-            storedValue: 'Hallo',
+        const marked = after.locale.bundle as LocaleBundle
+        assert.deepEqual(planReviewAction(marked, after.candidates[0]!, REVIEW_ACTION.KEEP), {
+            kind: 'write',
+            bundle: { greet: 'Hallo' },
         })
     })
 })
@@ -428,10 +430,10 @@ test('an uncommitted sync does not make a Keep recordable', () => {
 
         // Keeping would write 'Hallo' over 'Hallo': an empty diff, and no acceptance.
         assert.equal(candidate.materialized, false)
-        assert.throws(
-            () => applyReviewAction(candidate, REVIEW_ACTION.KEEP),
-            /no acceptance could be recorded/u
-        )
+        assert.deepEqual(planReviewAction(readLocale(cwd, 'de'), candidate, REVIEW_ACTION.KEEP), {
+            kind: 'invalid',
+            problems: [{ code: 'no-acceptance-diff', remediation: 'sync-and-commit' }],
+        })
         assert.deepEqual(reviewEditProblems(candidate, 'Hallo'), [
             'This is canonically identical to the committed value, so Git would record no acceptance. Run lexmit sync de and commit the review marker first.',
         ])
@@ -457,10 +459,10 @@ test('changed English placeholders can be reviewed before the bot writes the mar
 
         assert.equal(candidate.key, 'greet')
         assert.equal(candidate.placeholderCompatible, false)
-        assert.throws(
-            () => applyReviewAction(candidate, REVIEW_ACTION.KEEP),
-            /incompatible placeholders/u
-        )
+        assert.deepEqual(planReviewAction(readLocale(cwd, 'de'), candidate, REVIEW_ACTION.KEEP), {
+            kind: 'invalid',
+            problems: [{ code: 'placeholder-mismatch' }],
+        })
         assert.deepEqual(reviewEditProblems(candidate, 'Hallo {name}'), [])
     })
 })

@@ -14,7 +14,7 @@ import {
 import type { LocaleBundle } from './files.mts'
 import { PENDING_PROVENANCE } from './history-events.mts'
 import { synchronizeI18n, planI18nSync } from './sync.mts'
-import { prepareI18nReview, applyReviewAction } from './review.mts'
+import { prepareI18nReview, planReviewAction } from './review.mts'
 import { checkI18nSemantics, checkStagedI18n } from './verify.mts'
 
 function git(cwd: string, args: string[]) {
@@ -194,16 +194,24 @@ for (const target of ['X', '? X']) {
 test('an explicit committed review marker resolves a gap without automatic marker writes', (t) => {
     const options = fixture(t, [baseline, { de: '{' }, { en: { a: 'B' }, de: { a: 'X' } }])
     const before = prepareI18nReview({ ...options, localeId: 'de' }).candidates[0]!
-    assert.throws(() => applyReviewAction(before, 'keep'), /explicit review marker/)
+    assert.deepEqual(planReviewAction({ a: 'X' }, before, 'keep'), {
+        kind: 'invalid',
+        problems: [{ code: 'no-acceptance-diff', remediation: 'commit-explicit-marker' }],
+    })
     assert.throws(() => synchronizeI18n(options), /Insufficient historical evidence/)
     writeFileSync(join(options.cwd, 'i18n/de.json'), JSON.stringify({ a: '? X' }))
     const uncommitted = prepareI18nReview({ ...options, localeId: 'de' }).candidates[0]!
-    assert.throws(() => applyReviewAction(uncommitted, 'keep'), /no acceptance could be recorded/)
+    assert.deepEqual(planReviewAction({ a: '? X' }, uncommitted, 'keep'), {
+        kind: 'invalid',
+        problems: [{ code: 'no-acceptance-diff', remediation: 'commit-explicit-marker' }],
+    })
     git(options.cwd, ['add', '-A'])
     git(options.cwd, ['commit', '-qm', 'request explicit review'])
     const candidate = prepareI18nReview({ ...options, localeId: 'de' }).candidates[0]!
-    const kept = applyReviewAction(candidate, 'keep')
-    writeFileSync(join(options.cwd, 'i18n/de.json'), JSON.stringify({ a: kept.storedValue }))
+    const kept = planReviewAction({ a: '? X' }, candidate, 'keep')
+    assert.ok(kept.kind === 'write')
+    assert.deepEqual(kept.bundle, { a: 'X' })
+    writeFileSync(join(options.cwd, 'i18n/de.json'), JSON.stringify(kept.bundle))
     git(options.cwd, ['add', '-A'])
     git(options.cwd, ['commit', '-qm', 'accept current English'])
     const history = analyzeCommittedHistory(options)
@@ -222,13 +230,20 @@ test('normalization cannot resolve a history gap but a later translated edit can
     ])
     const candidate = prepareI18nReview({ ...options, localeId: 'de' }).candidates[0]!
     assert.equal(candidate.evidenceIncomplete, true)
-    assert.throws(
-        () => applyReviewAction(candidate, 'edit', 'e\u0301'),
-        /canonically identical.*explicit review marker/
-    )
-    assert.throws(() => applyReviewAction(candidate, 'keep'), /explicit review marker/)
-    const edited = applyReviewAction(candidate, 'edit', 'Y')
-    writeFileSync(join(options.cwd, 'i18n/de.json'), JSON.stringify({ a: edited.storedValue }))
+    const bundle = { a: '\u00e9' }
+    for (const plan of [
+        planReviewAction(bundle, candidate, 'edit', 'e\u0301'),
+        planReviewAction(bundle, candidate, 'keep'),
+    ]) {
+        assert.deepEqual(plan, {
+            kind: 'invalid',
+            problems: [{ code: 'no-acceptance-diff', remediation: 'commit-explicit-marker' }],
+        })
+    }
+    const edited = planReviewAction(bundle, candidate, 'edit', 'Y')
+    assert.ok(edited.kind === 'write')
+    assert.deepEqual(edited.bundle, { a: 'Y' })
+    writeFileSync(join(options.cwd, 'i18n/de.json'), JSON.stringify(edited.bundle))
     git(options.cwd, ['add', '-A'])
     git(options.cwd, ['commit', '-qm', 'translate current source'])
     const history = analyzeCommittedHistory(options)
