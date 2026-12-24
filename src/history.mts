@@ -650,7 +650,11 @@ function assertPendingLineage(snapshot: HistorySnapshot, state: HistoryState) {
     }
 }
 
-export function analyzeCommittedHistory(options: HistoryOptions = {}): HistoryAnalysis {
+// The staged check sets allowUnreadableHead so it can check repairs even when a locale file in the
+// last commit is unreadable.
+export function analyzeCommittedHistory(
+    options: HistoryOptions & { allowUnreadableHead?: boolean } = {}
+): HistoryAnalysis {
     const localeDir = options.localeDir ?? lexmitConfig().localeDir
     const git = options.git ?? createGitAdapter({ cwd: options.cwd })
     const { commit: baseline, origin } = resolveOptionBaseline(options, git)
@@ -672,7 +676,9 @@ export function analyzeCommittedHistory(options: HistoryOptions = {}): HistoryAn
     })
     const gaps = [...snapshot.gaps]
     for (const next of snapshots) {
-        if (next.revision === revisions.at(-1)) assertReadableSnapshot(next)
+        if (next.revision === revisions.at(-1) && !options.allowUnreadableHead) {
+            assertReadableSnapshot(next)
+        }
         applyEvidenceGaps(state, snapshot, next)
         const applied = applyEvents(state, analyzeTransition(snapshot, next, next.revision))
         assertPendingLineage(next, state)
@@ -773,6 +779,7 @@ function reduceProspective(
     if (validateScaffolds) assertSnapshotIntegrity(snapshot)
     const transition = analyzeTransition(history.snapshot, snapshot, snapshot.revision)
     const state = cloneHistoryState(history.state)
+    applyEvidenceGaps(state, history.snapshot, snapshot)
     const prospectiveEvents = applyEvents(state, transition)
     assertPendingLineage(snapshot, state)
     const committedEvents = history.committedEvents ?? history.events

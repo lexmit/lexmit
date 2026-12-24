@@ -32,6 +32,7 @@ type EnforcementOptions = {
 type AnalysisOptions = EnforcementOptions & {
     adopting?: boolean
     config?: HistoryOptions['config']
+    allowUnreadableHead?: boolean
 }
 type EnforcementResult = {
     pass: boolean
@@ -175,11 +176,19 @@ function analyzeSnapshot({
     snapshot,
     git,
     adopting = false,
+    allowUnreadableHead,
 }: AnalysisOptions = {}) {
     const adapter = git ?? createGitAdapter({ cwd })
     const history = adopting
         ? undefined
-        : analyzeCommittedHistory({ cwd, localeDir, baseline, config, git: adapter })
+        : analyzeCommittedHistory({
+              cwd,
+              localeDir,
+              baseline,
+              config,
+              git: adapter,
+              allowUnreadableHead,
+          })
     const currentSnapshot = snapshot ?? workingTreeSnapshot(cwd, localeDir)
     const committed = history ?? analyzeAdoptingSnapshot(currentSnapshot)
     if (currentSnapshot.source.size === 0) {
@@ -187,10 +196,12 @@ function analyzeSnapshot({
     }
     // Renaming pt-br.json or pt_BR.json to pt-BR.json repairs the filename. The language is not lost.
     const foldId = (localeId: string) => localeId.replaceAll('_', '-').toLowerCase()
-    const currentIds = new Set([...currentSnapshot.locales.keys()].map(foldId))
-    const missingLocales = [...committed.snapshot.locales.keys()].filter(
-        (localeId) => !currentIds.has(foldId(localeId))
-    )
+    const currentIds = new Set([SOURCE_LOCALE, ...currentSnapshot.locales.keys()].map(foldId))
+    const committedIds = [
+        ...committed.snapshot.locales.keys(),
+        ...committed.snapshot.gaps.map((gap) => gap.locale),
+    ]
+    const missingLocales = committedIds.filter((localeId) => !currentIds.has(foldId(localeId)))
     if (missingLocales.length > 0) {
         throw new Error(`Staged/current target locale is missing: ${missingLocales.join(', ')}`)
     }
@@ -291,7 +302,16 @@ export function checkStagedI18n(options: EnforcementOptions = {}) {
         !(git.resolveRevision('HEAD') && git.treeBlobs('HEAD', CONFIG_FILE).size > 0)
     const snapshot = stagedSnapshot(git, localeDir)
     return semanticResult(
-        analyzeSnapshot({ ...options, cwd, localeDir, config, git, snapshot, adopting })
+        analyzeSnapshot({
+            ...options,
+            cwd,
+            localeDir,
+            config,
+            git,
+            snapshot,
+            adopting,
+            allowUnreadableHead: true,
+        })
     )
 }
 

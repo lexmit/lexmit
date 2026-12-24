@@ -31,6 +31,7 @@ GitHub Release notes, so entries are written for someone upgrading.
 - Fixed verify, sync and review failing past 64 MiB of history.
 - Fixed credits failing on locale files over 1 MiB.
 - Fixed init failing when the file list exceeds 1 MiB.
+- Fixed verify --staged refusing valid repairs of a broken commit.
 
 ## 0.5.0
 
