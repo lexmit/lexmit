@@ -156,15 +156,6 @@ export function summarizeEnforcementOperations(operations: { kind: string }[]) {
     return [...counts.entries()].map(([kind, count]) => `${kind}: ${count}`).join(', ')
 }
 
-export function stagedI18nPaths({
-    cwd = process.cwd(),
-    localeDir = lexmitConfig().localeDir,
-    git,
-}: EnforcementOptions = {}) {
-    const adapter = git ?? createGitAdapter({ cwd })
-    return adapter.stagedChangedPaths().filter((path) => isLocalePath(path, localeDir))
-}
-
 // Both gates need the same reconstruction: committed history, the candidate tree read as one
 // further transition, and the synchronization plan that tree implies. They differ only in what
 // they conclude from it, so the analysis is built once here and judged twice below.
