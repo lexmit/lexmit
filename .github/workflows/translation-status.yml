@@ -134,7 +134,7 @@ jobs:
                     if git push origin "HEAD:$BRANCH"; then
                       return 0
                     fi
-                    echo "$BRANCH advanced during this run; recomputing from a fresh checkout."
+                    echo "The push to $BRANCH failed."
                     return 1
                   }
 
@@ -147,5 +147,5 @@ jobs:
                     echo "::endgroup::"
                   done
 
-                  echo "$BRANCH kept advancing; leaving the next run to publish."
+                  echo "::error::Could not push to $BRANCH after 3 attempts. The git output above says why."
                   exit 1
