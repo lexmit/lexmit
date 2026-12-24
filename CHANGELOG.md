@@ -14,7 +14,7 @@ GitHub Release notes, so entries are written for someone upgrading.
 
 ### Added
 
-- Added lexmit --help and -h.
+- Added lexmit --help, -h and -v.
 
 ### Fixed
 
@@ -32,6 +32,7 @@ GitHub Release notes, so entries are written for someone upgrading.
 - Fixed credits failing on locale files over 1 MiB.
 - Fixed init failing when the file list exceeds 1 MiB.
 - Fixed verify --staged refusing valid repairs of a broken commit.
+- Fixed the bot blaming newer commits for every failed push.
 
 ## 0.5.0
 
