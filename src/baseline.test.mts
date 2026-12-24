@@ -423,6 +423,63 @@ test('verify --staged refuses a commit without a config at the Git root', () => 
     })
 })
 
+test('verify --staged agrees with verify on repairs of a broken last commit', () => {
+    const path = join(LOCALE_DIR, 'de.json')
+    const breaks: Record<string, (dir: string) => void> = {
+        'invalid JSON': (dir) => writeFileSync(join(dir, path), '{"key":'),
+        'invalid UTF-8': (dir) =>
+            writeFileSync(join(dir, path), Buffer.from('{"key":"\xff"}', 'latin1')),
+        'missing English': (dir) => rmSync(join(dir, LOCALE_DIR, 'en.json')),
+        'misnamed English': (dir) => {
+            rmSync(join(dir, LOCALE_DIR, 'en.json'))
+            writeFileSync(join(dir, LOCALE_DIR, 'EN.json'), '{')
+        },
+    }
+    for (const [name, breakCommit] of Object.entries(breaks)) {
+        withRepo((dir) => {
+            writeLocales(dir, VALID)
+            writeConfig(dir)
+            commit(dir, 'adopt')
+            breakCommit(dir)
+            const broken = commit(dir, 'break')
+            for (const [de, passes] of [
+                [{ key: '! Hello' }, true],
+                [{}, true],
+                [{ key: 'Hallo' }, false],
+                [{ key: '? Hallo' }, false],
+                // Only a broken de.json hides whether this translation is new.
+                [{ key: '! Hello', added: 'Neu' }, name.endsWith('English')],
+            ] as const) {
+                const label = `${name}: ${JSON.stringify(de)}`
+                rmSync(join(dir, LOCALE_DIR, 'EN.json'), { force: true })
+                const en = 'added' in de ? { ...VALID.en, added: 'New' } : VALID.en
+                writeLocales(dir, { en, de })
+                git(dir, ['add', '-A'])
+                const staged = verify(dir, ['--staged'])
+                assert.notEqual(verify(dir).status, 0, label)
+                commit(dir, 'repair')
+                for (const result of [staged, verify(dir)]) {
+                    if (passes) assert.equal(result.status, 0, label + result.stderr)
+                    else assert.match(result.stderr, /Insufficient historical evidence/u, label)
+                }
+                git(dir, ['reset', '-q', '--hard', broken])
+            }
+        })
+    }
+})
+
+test('verify --staged still refuses to remove a language whose file is broken', () => {
+    withRepo((dir) => {
+        writeLocales(dir, VALID)
+        writeConfig(dir)
+        commit(dir, 'adopt')
+        writeFileSync(join(dir, LOCALE_DIR, 'de.json'), '{')
+        commit(dir, 'break')
+        git(dir, ['rm', '-q', `${LOCALE_DIR}/de.json`])
+        assert.match(verifyStaged(dir).stderr, /target locale is missing: de/u)
+    })
+})
+
 test('verify --staged reads only the regular files the commit would hold', () => {
     withRepo((dir) => {
         writeLocales(dir, VALID)
