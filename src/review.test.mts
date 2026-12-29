@@ -326,7 +326,7 @@ test('Keep is blocked by a placeholder mismatch first, then by sync-and-commit o
         { en: { value: 'A {name}' }, de: { value: 'X {name}' } },
         { en: { value: 'B {name}' }, de: { value: '? X {name}' } },
     ])
-    const unrecordable = { ...candidate, committedValue: candidate.currentTargetText }
+    const unrecordable = { ...candidate, unrecordable: [candidate.currentTargetText] }
 
     assert.deepEqual(keepAvailability(candidate), { available: true })
     assert.deepEqual(keepAvailability(unrecordable), {
@@ -897,6 +897,12 @@ test('input ending mid-review stops with saved decisions instead of hanging', as
 
 type Change = (directory: string) => void
 
+// Simulate a merge that leaves the working files alone.
+function startMerge(directory: string) {
+    const head = git(directory, ['rev-parse', 'HEAD~1'])
+    writeFileSync(join(directory, '.git', 'MERGE_HEAD'), `${head}\n`)
+}
+
 // Three keys wait for review. A step can change the repository while its prompt is open.
 async function reviewWhile(steps: [answer: string, change?: Change][], extra = {}) {
     return withRepository(async (directory) => {
@@ -1023,6 +1029,7 @@ for (const [name, change, message] of [
         (directory) => git(directory, ['commit', '-q', '--allow-empty', '-m', 'elsewhere']),
         /HEAD moved before the save\./,
     ],
+    ['a merge starts', (directory) => startMerge(directory), /HEAD moved before the save\./],
 ] satisfies [string, Change, RegExp][]) {
     test(`review does not replace the locale if ${name} before the rename`, async (t) => {
         let directory = ''

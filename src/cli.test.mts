@@ -291,7 +291,7 @@ function reviewCandidate(key: string, target = 'X', compatible = true): Candidat
         currentSourceText: 'Current {name}',
         currentTargetText: target,
         pendingProvenance: null,
-        committedValue: undefined,
+        unrecordable: [],
         evidenceIncomplete: false,
         placeholderCompatible: compatible,
         missingPlaceholders: [],

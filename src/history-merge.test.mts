@@ -9,6 +9,7 @@ import {
     snapshotFromBundles,
     summarizeHistory,
 } from './history.mts'
+import { buildReviewCandidates, keepAvailability } from './review.mts'
 import { planI18nSync } from './sync.mts'
 
 // The pair gives the English and German for one key. A string is the whole broken German file.
@@ -282,6 +283,26 @@ test('a merge in progress reads the way it will once committed', () => {
             german(replay(graph, 'merge'))
         )
     }
+})
+
+test('Keep is offered during a merge only when the merge commit would record it', () => {
+    const { graph } = cases[0]!
+    const history = replay(graph, 'english', { merging: ['german'] })
+    const next = snapshotFromBundles(
+        'merge',
+        new Map([
+            ['en', { z: 'z', a: 'B' }],
+            ['de', { z: 'z', a: 'Y' }],
+        ])
+    )
+    const prospective = analyzeRepairableProspective(history, next)
+    const [candidate] = buildReviewCandidates(prospective, 'de', history.snapshot)
+    // HEAD has X. A diff against HEAD alone would mistake Y from the other side for new text.
+    assert.deepEqual(keepAvailability(candidate!), {
+        available: false,
+        reason: 'no-acceptance-diff',
+        remediation: 'sync-and-commit',
+    })
 })
 
 test('sync settles when a merge brings back a pair somebody asked to review', () => {
