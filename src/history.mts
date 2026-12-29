@@ -35,7 +35,7 @@ export type HistoryGit = Pick<
     | 'resolveRevision'
     | 'isShallow'
     | 'isAncestor'
-    | 'firstParentAddition'
+    | 'lastAddition'
     | 'hasLegacyGrafts'
     | 'mergeHeads'
     | 'isCutOff'
@@ -499,7 +499,7 @@ export function resolveHistoryBaseline({
 }: {
     cwd?: string
     config?: HistoryOptions['config']
-    git?: Pick<HistoryGit, 'isShallow' | 'resolveRevision' | 'firstParentAddition'>
+    git?: Pick<HistoryGit, 'isShallow' | 'resolveRevision' | 'lastAddition'>
     revision?: string
 } = {}): ResolvedBaseline {
     if (config.historyBaseline !== undefined) {
@@ -531,7 +531,7 @@ export function resolveHistoryBaseline({
     const path = relative(cwd ?? process.cwd(), join(config.root, CONFIG_FILE))
         .split(sep)
         .join('/')
-    const commit = head && adapter.firstParentAddition(path, head)
+    const commit = head && adapter.lastAddition(path, head)
     if (!commit) {
         throw new I18nHistoryUnavailableError(
             HISTORY_UNAVAILABLE.CONFIG_NOT_COMMITTED,

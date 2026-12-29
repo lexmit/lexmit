@@ -1,9 +1,8 @@
 name: Verify translations
 
 # Called from a project's pull_request workflow to verify translations with its pinned lexmit.
-# GitHub checks out the PR merge commit, whose first parent is the base branch. This lets lexmit
-# derive the baseline from the base branch's history. On the adopting PR, the merge commit itself
-# becomes the baseline because it adds lexmit.config.json to that history.
+# GitHub checks out the PR merge commit, whose first parent is the base branch. lexmit finds the
+# baseline in the base branch's history, or in the PR's own commits if the PR adds the config.
 on:
     workflow_call:
         inputs:

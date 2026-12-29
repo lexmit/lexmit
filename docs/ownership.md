@@ -118,7 +118,7 @@ every merge and every commit that changes locale files after the baseline. That'
 `analyzeCommittedHistory` allows stale scaffolds. On the first-parent line, malformed markers and
 a `? ` marker without accepted lineage still stop replay. A missing baseline or one outside the
 branch's history also stops replay. Unless you set `historyBaseline`, lexmit uses the most recent
-commit on the first-parent line that added `lexmit.config.json`.
+commit that added `lexmit.config.json`, on whichever side of a merge it was made.
 
 Translating tolerates stale scaffolds too. `lexmit missing`, `lexmit translate`, and serve's
 `translate.list` show the current English when a scaffold quotes superseded English. They ignore

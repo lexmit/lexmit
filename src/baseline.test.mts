@@ -16,6 +16,7 @@ import {
     I18nHistoryDataError,
     I18nHistoryUnavailableError,
     resolveHistoryBaseline,
+    summarizeHistory,
 } from './history.mts'
 import type { CliOutput } from './io.mts'
 import { runI18nStatus } from './translate.mts'
@@ -150,17 +151,57 @@ test('a squash merge makes the squash commit the baseline', () => {
     })
 })
 
-test('a merge commit is the baseline because its first-parent diff adds the config', () => {
+test('after a merge commit the baseline is still the commit that added the config', () => {
     withRepo((dir) => {
-        adoptionBranch(dir)
+        const adopting = adoptionBranch(dir)
         git(dir, ['switch', '-q', 'main'])
         writeFileSync(join(dir, 'notes.txt'), 'unrelated')
         commit(dir, 'unrelated work on main')
         git(dir, ['merge', '-q', '--no-ff', '-m', 'Merge adopt', 'adopt'])
-        const merge = git(dir, ['rev-parse', 'HEAD'])
 
-        assert.equal(derived(dir), merge)
+        assert.equal(derived(dir), adopting)
         assert.equal(verify(dir).status, 0)
+    })
+})
+
+test('merging main into a branch from before adoption keeps the baseline of main', () => {
+    withRepo((dir) => {
+        writeLocales(dir, VALID)
+        commit(dir, 'locales before lexmit')
+        git(dir, ['switch', '-q', '-c', 'feature'])
+        writeFileSync(join(dir, 'notes.txt'), 'unrelated')
+        commit(dir, 'work on the branch')
+        git(dir, ['switch', '-q', 'main'])
+        writeConfig(dir)
+        const adopting = commit(dir, 'adopt')
+        writeLocales(dir, { en: { key: 'Hello there' }, de: { key: 'Hallo' } })
+        commit(dir, 'later English change')
+        git(dir, ['switch', '-q', 'feature'])
+        git(dir, ['merge', '-q', '--no-ff', '-m', 'Merge main', 'main'])
+
+        assert.equal(derived(dir), adopting)
+        const history = analyzeCommittedHistory({ cwd: dir, localeDir: LOCALE_DIR })
+        const entry = summarizeHistory(history).locales.get('de')!.entries.get('key')!
+        assert.equal(entry.effectiveState, 'review')
+    })
+})
+
+test('a merge does not hide locale files that were broken when the config was added', () => {
+    withRepo((dir) => {
+        writeLocales(dir, INVALID)
+        commit(dir, 'invalid locales')
+        git(dir, ['switch', '-q', '-c', 'adopt'])
+        writeConfig(dir)
+        const adopting = commit(dir, 'adopt before the fixes')
+        writeLocales(dir, VALID)
+        commit(dir, 'fix locales')
+        git(dir, ['switch', '-q', 'main'])
+        git(dir, ['merge', '-q', '--no-ff', '-m', 'Merge adopt', 'adopt'])
+
+        assert.equal(derived(dir), adopting)
+        const result = verify(dir)
+        assert.equal(result.status, 1)
+        assert.match(result.stderr, /or set historyBaseline/u)
     })
 })
 

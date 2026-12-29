@@ -259,27 +259,29 @@ export function createGitAdapter({
                 .some((id) => cut.has(id))
         },
 
-        // The newest commit on the first-parent chain whose diff adds path, or undefined if
-        // none does. --first-parent diffs a merge against its first parent, so a merge that
-        // brings the file in counts as adding it. A shallow clone makes its oldest commit add
-        // every file, so callers must refuse one before asking.
-        firstParentAddition(path: string, revision: string) {
+        // The newest commit that adds path, or undefined. A --first-parent log also lists a merge
+        // that only brings the file in, so the search goes on in the side that already had it.
+        // A shallow clone makes its oldest commit add every file, so callers must refuse one first.
+        lastAddition(path: string, revision: string): string | undefined {
             const result = call([
                 'log',
                 '--first-parent',
                 '--diff-filter=A',
                 '--no-show-signature',
-                '--format=%H',
+                '--format=%H %P',
                 '-1',
                 revision,
                 '--',
                 path,
             ])
-            const id = result.stdout.toString('utf8').trim()
-            if (id === '') return undefined
-            if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/u.test(id))
-                throw new Error('git log returned an invalid commit id ' + JSON.stringify(id))
-            return id
+            const line = result.stdout.toString('utf8').trim()
+            if (line === '') return undefined
+            const ids = line.split(' ')
+            if (!ids.every((id) => /^[0-9a-f]{40}([0-9a-f]{24})?$/u.test(id)))
+                throw new Error('git log returned an invalid commit id ' + JSON.stringify(line))
+            const [id, , ...merged] = ids
+            const side = merged.find((parent) => this.treeBlobs(parent, path).size > 0)
+            return side ? this.lastAddition(path, side) : id
         },
 
         // After the baseline, list locale changes and every merge, parents first.
