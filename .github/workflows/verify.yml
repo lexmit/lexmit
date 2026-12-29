@@ -10,6 +10,10 @@ on:
                 description: The package.json that pins @lexmit/lexmit, relative to the repository root.
                 default: package.json
                 type: string
+            squash:
+                description: Also fail when a squash merge would accept a translation that needs review.
+                default: false
+                type: boolean
 
 concurrency:
     group: lexmit-verify-${{ github.repository }}-${{ github.ref }}
@@ -53,3 +57,6 @@ jobs:
                   npm install --global "@lexmit/lexmit@$VERSION"
 
             - run: lexmit verify
+
+            - if: inputs.squash && github.event_name == 'pull_request'
+              run: lexmit verify --squash

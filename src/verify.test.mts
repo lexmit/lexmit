@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import {
+    checkI18nSemantics,
     checkI18nSnapshot,
     checkStagedI18n,
     formatWorkflowSummary,
@@ -419,6 +420,91 @@ test('checked-out enforcement follows the observable merged final tree', async (
         const merged = result.history.snapshot.locales.get('de')?.targets.get('key')
         assert.ok(merged?.kind === 'accepted')
         assert.equal(merged.targetText, 'Y')
+    })
+})
+
+// GitHub runs a pull request's checks on a merge like this one.
+function pullRequest(cwd: string, main: string, branch: string) {
+    git(cwd, ['switch', '-q', '--detach', main])
+    git(cwd, ['merge', '-q', '--no-ff', '-m', 'pull request', branch])
+}
+
+function verifySquash(cwd: string, baseline?: string) {
+    const output: string[] = []
+    const stream = { write: (text: string) => output.push(text) }
+    const options = { cwd, baseline, localeDir: 'i18n', stdout: stream, stderr: stream }
+    const status = runI18nEnforcement(['--squash'], options)
+    return { status, output: output.join('') }
+}
+
+test('--squash reports a translation of English that main has since changed', async () => {
+    await withFixture(({ cwd, baseline, write }) => {
+        const main = git(cwd, ['branch', '--show-current'])
+        git(cwd, ['switch', '-q', '-c', 'feature'])
+        write('A', 'Y')
+        git(cwd, ['commit', '-qam', 'translate'])
+        git(cwd, ['switch', '-q', main])
+        write('B', 'X')
+        git(cwd, ['commit', '-qam', 'change English'])
+
+        pullRequest(cwd, main, 'feature')
+        assert.equal(checkI18nSemantics({ cwd, baseline, localeDir: 'i18n' }).pass, true)
+        const { status, output } = verifySquash(cwd, baseline)
+        assert.equal(status, 1)
+        assert.match(output, /a squash merge would accept them:\n {2}de key\n/u)
+        assert.match(output, /\n {2}lexmit review de\n$/u)
+
+        git(cwd, ['switch', '-q', 'feature'])
+        git(cwd, ['merge', '-q', '-m', 'merge main', main])
+        write('B', '? Y')
+        git(cwd, ['commit', '-qam', 'sync'])
+        write('B', 'Y')
+        git(cwd, ['commit', '-qam', 'keep'])
+        pullRequest(cwd, main, 'feature')
+        const reviewed = verifySquash(cwd, baseline)
+        assert.equal(reviewed.status, 0, reviewed.output)
+    })
+})
+
+test('--squash reports a marker that would lose its history', async () => {
+    await withFixture(({ cwd, baseline, write }) => {
+        const main = git(cwd, ['branch', '--show-current'])
+        write('A', '! A')
+        git(cwd, ['commit', '-qam', 'untranslate'])
+        git(cwd, ['switch', '-q', '-c', 'feature'])
+        write('A', 'Y')
+        git(cwd, ['commit', '-qam', 'translate'])
+        write('B', '? Y')
+        git(cwd, ['commit', '-qam', 'change English'])
+        pullRequest(cwd, main, 'feature')
+
+        const { status, output } = verifySquash(cwd, baseline)
+        assert.equal(status, 1)
+        assert.match(output, /A squash merge would stop replay on the base branch\./u)
+    })
+})
+
+test('--squash passes a pull request that adopts lexmit', async () => {
+    await withFixture(({ cwd, write }) => {
+        const main = git(cwd, ['branch', '--show-current'])
+        git(cwd, ['switch', '-q', '-c', 'adopt'])
+        const config = { localeDir: 'i18n', contributorsFile: 'contributors.json' }
+        writeFileSync(join(cwd, 'lexmit.config.json'), JSON.stringify(config))
+        git(cwd, ['add', '-A'])
+        git(cwd, ['commit', '-qm', 'adopt'])
+        write('B', 'X')
+        git(cwd, ['commit', '-qam', 'change English'])
+        pullRequest(cwd, main, 'adopt')
+        const { status, output } = verifySquash(cwd)
+        assert.equal(status, 0, output)
+    })
+})
+
+test('--squash refuses a checkout that is not a merge', async () => {
+    await withFixture(({ cwd, baseline }) => {
+        const { status, output } = verifySquash(cwd, baseline)
+        assert.equal(status, 1)
+        assert.match(output, /--squash needs the merge commit GitHub creates/u)
     })
 })
 

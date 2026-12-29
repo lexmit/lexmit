@@ -239,6 +239,15 @@ On GitHub, `lexmit init --github <branch>` writes a workflow that calls the reus
 on every pull request. It checks the pull request with the lexmit version pinned in your
 `package.json`, with full history and read-only access.
 
+If you squash pull requests, pass `squash: true` to `verify.yml`. The check then also fails when a
+squash would accept a translation that still needs review. It doesn't run again when the base branch
+moves, so update the pull request's branch before you merge.
+
+```yaml
+with:
+    squash: true
+```
+
 In other CI, use these steps. Fetch full history so lexmit can find the baseline and replay
 changes from it.
 

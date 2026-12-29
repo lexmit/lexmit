@@ -43,6 +43,7 @@ commit the bot's future output.
 | Is this valid translation data?               | `lexmit verify`                | CI, on every push   |
 | Is the next commit's translation data valid?  | `lexmit verify --staged`       | the pre-commit hook |
 | Structural validation plus effective coverage | `lexmit check`                 | CI and contributors |
+| Would a squash accept something in Review?    | `lexmit verify --squash`       | CI on pull requests |
 | Have the locale markers caught up?            | `lexmit verify --synchronized` | the bot only        |
 | Have the README and SVGs caught up?           | `lexmit presentation --check`  | the bot only        |
 
@@ -102,6 +103,10 @@ can replay the Keep on top of the newer English and accept the translation for w
 saw. To avoid this, merge the base branch into the feature branch first. For a key now in Review,
 run `lexmit sync <locale>` and commit the `? ` marker. Choose Keep or Edit in `lexmit review` and
 commit your decision before merging the feature branch.
+
+`lexmit verify --squash` finds these translations in a pull request. It needs the merge commit that
+GitHub checks out for `pull_request` events. It also fails if the squash would leave a `? ` marker
+on the base branch without an earlier accepted translation, because replay would stop there.
 
 During a merge, `lexmit sync`, `lexmit review` and `lexmit verify` read both sides even before
 you commit.

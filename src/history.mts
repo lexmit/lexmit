@@ -858,12 +858,12 @@ function replayHistory(
 // The staged check sets allowUnreadableHead so it can check repairs even when a locale file in the
 // last commit is unreadable.
 export function analyzeCommittedHistory(
-    options: HistoryOptions & { allowUnreadableHead?: boolean } = {}
+    options: HistoryOptions & { allowUnreadableHead?: boolean; merging?: string[] } = {}
 ): HistoryAnalysis {
     const localeDir = options.localeDir ?? lexmitConfig().localeDir
     const git = options.git ?? createGitAdapter({ cwd: options.cwd })
     const { commit: baseline, origin } = resolveOptionBaseline(options, git)
-    const merging = options.revision === undefined ? git.mergeHeads() : []
+    const merging = options.merging ?? (options.revision === undefined ? git.mergeHeads() : [])
     const head = assertHistoryAvailable(git, baseline, options.revision ?? 'HEAD', merging)
 
     const counters = { bundleParses: 0 }

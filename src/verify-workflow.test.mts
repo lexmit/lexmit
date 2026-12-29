@@ -42,6 +42,14 @@ test('verify checks the caller ref with full history and read-only access', () =
     assert.doesNotMatch(verify, /^\s+ref:|:\s*write\b|\bgit\s+(config|push|commit)\b|ssh-key/mu)
 })
 
+test('the squash check is optional and runs only for pull requests', () => {
+    assert.match(verify, /squash:\n\s+description: [^\n]+\n\s+default: false\n\s+type: boolean\n/u)
+    assert.match(
+        verify,
+        /- if: inputs\.squash && github\.event_name == 'pull_request'\n\s+run: lexmit verify --squash\n/u
+    )
+})
+
 test('caller inputs reach the shell only through environment variables', () => {
     assert.match(verify, /env:\n\s+PACKAGE_JSON: \$\{\{ inputs\.package-json \}\}/u)
     let stepField: string | undefined
