@@ -136,8 +136,8 @@ lexmit supplies a `message` for display. Use `code` for program logic.
   hashing a list snapshot or during the final check before replacing the file returns `error`. A
   file read failure during a save's earlier snapshot checks, before or after planning, returns
   `snapshot-stale`.
-- History errors use `baseline-missing`, `baseline-not-ancestor`, `baseline-not-first-parent`,
-  `history-incomplete`, `legacy-grafts`, `revision-missing`, or `config-not-committed`.
+- History errors use `baseline-missing`, `baseline-not-ancestor`, `history-incomplete`,
+  `legacy-grafts`, `revision-missing`, or `config-not-committed`.
 - `error` covers other failures, including config, filesystem, and some replay errors.
 
 ## Snapshots and writes

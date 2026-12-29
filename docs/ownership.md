@@ -92,31 +92,33 @@ translation nobody can see.
 
 ### A Keep on a branch
 
-Replay reads first-parent history and pairs each acceptance with the English at the commit
-that records it. A merge accepts a Keep from a branch only if it removes the `? ` marker
-compared with its first parent (the base branch). If English changed again on the base branch,
-the merge can accept the translation for English the translator never saw. That can happen with
-a merge commit, a squash merge or a rebase merge. First-parent history doesn't show that the
-Keep was for older English. If the base branch already removed the marker before English
-changed again, the merged target is identical to the base branch's. The merge records no
-acceptance, and the key stays Review.
+A Keep counts for the English on the branch where you made it. With a merge commit, lexmit reads
+both sides, whichever parent Git lists first. If the merge keeps that translation but takes newer
+English from the base branch, the key is in Review unless the pair was already accepted.
 
-Before merging the feature branch, merge the base branch into it. The merge records the newer
-English as its own change, so the key is Review again on the branch and `lexmit review` lists it.
-A rebase replays the Keep on top of the newer English, so the translation counts as accepted.
-After merging in the base branch, the target is still unmarked. Run `lexmit sync <locale>` to sync
-just that language, then commit the `? ` marker to make Keep available. Run `lexmit review` again
-and choose Keep or Edit. Commit that decision on the feature branch before merging it back.
+A squash merge leaves one commit. If it removes the `? ` marker, lexmit sees a Keep for the newer
+English. If the translation was already unmarked and stays the same, the Keep disappears. A rebase
+can replay the Keep on top of the newer English and accept the translation for wording you never
+saw. To avoid this, merge the base branch into the feature branch first. For a key now in Review,
+run `lexmit sync <locale>` and commit the `? ` marker. Choose Keep or Edit in `lexmit review` and
+commit your decision before merging the feature branch.
+
+During a merge, `lexmit sync`, `lexmit review` and `lexmit verify` read both sides even before
+you commit.
+
+If a branch split off before the baseline or a locale error stops replay on a side branch, lexmit
+uses only the files at that branch's tip. If only that branch has the unmarked translation, lexmit
+counts it as accepted for the English at the tip. The same replay error on the first-parent line
+stops the whole replay.
 
 ## Why history replay tolerates stale scaffolds
 
-Between an English commit and the bot's next run, locale files may still contain scaffolds that
-quote superseded English. History replay follows first-parent revisions that touch the locale
-directory, so it has to tolerate that drift in earlier commits.
-`analyzeCommittedHistory` therefore does not check scaffold freshness. Malformed markers,
-a `? ` marker without accepted lineage, and a missing or non-ancestor baseline still fail closed.
-The baseline is the commit that added `lexmit.config.json`, unless `historyBaseline` names
-another.
+After English changes, scaffolds can still quote the old wording until the bot runs. Replay reads
+every merge and every commit that changes locale files after the baseline. That's why
+`analyzeCommittedHistory` allows stale scaffolds. On the first-parent line, malformed markers and
+a `? ` marker without accepted lineage still stop replay. A missing baseline or one outside the
+branch's history also stops replay. Unless you set `historyBaseline`, lexmit uses the most recent
+commit on the first-parent line that added `lexmit.config.json`.
 
 Translating tolerates stale scaffolds too. `lexmit missing`, `lexmit translate`, and serve's
 `translate.list` show the current English when a scaffold quotes superseded English. They ignore
@@ -183,10 +185,9 @@ If languages accepted different English for the same key, make one seed per Engl
 first. Each later seed changes the English to the next text and adds the languages that accepted it.
 Set `historyBaseline` to the first seed.
 
-`lexmit verify` fails until the last step. If you use pull requests, merge each commit in a separate
-one. If the check is required, someone has to merge the seeds past it. Read the seed's ID from the
-main branch: squash and rebase merges change it, and a merge commit replaces the seed in first-parent
-history.
+`lexmit verify` fails until the last step. If you squash pull requests, use one per commit.
+If the check is required, someone must bypass it to merge the seeds. Squash and rebase merges
+can change commit IDs, so read the first seed's ID from the main branch.
 
 ### Moving the locale folder
 
@@ -196,12 +197,12 @@ above, but write the seed to the new folder and leave the old one in place. In s
 
 ### Renaming a key in Review
 
-A renamed key can't start with a `? ` marker. Rename it in one commit with the last accepted English
-and translation, unmarked, and leave it out of languages that accepted a newer English text. In the
-next commit, restore the current English and the markers, and add the key to the languages you left
-out. If languages accepted different English, use one commit per English text, oldest first, before
-that last commit. This needs no new baseline, but every commit must reach the main branch. With squash
-merges or merge commits, use a pull request for each.
+A renamed key can't start with a `? ` marker. First commit the new key with the last accepted
+English and translation, unmarked. Leave it out of languages that accepted newer English.
+If languages accepted different English, make one commit per English text, oldest first.
+In the final commit, restore the current English and the markers. Add the key to the languages
+you left out. You don't need a new baseline, but every commit must reach the main branch.
+If you squash pull requests, use one per commit.
 
 ## What the writer checks before it commits
 

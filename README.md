@@ -119,10 +119,10 @@ and uses forward slashes.
 `readme` and `statusAssetDir` are set together, because the table shows the images. Without them
 there is no status table, and the bot writes only the review markers and translator credits.
 
-History replay starts at a baseline commit, where each valid, unmarked translation counts as
-Accepted. Without `historyBaseline`, lexmit finds the most recent commit on the branch's
-first-parent history that added `lexmit.config.json`. That works after a squash merge, a merge
-commit or a rebase merge. If you set `historyBaseline`, use a commit on that first-parent history.
+History replay starts at a baseline commit. Each valid, unmarked translation there counts as
+Accepted. Without `historyBaseline`, lexmit follows first parents back to the most recent commit
+that added `lexmit.config.json`. This works after a squash merge, a merge commit or a rebase merge.
+If you set `historyBaseline`, use the full ID of any commit in the branch's history.
 `lexmit verify` and `lexmit status` print the baseline when they can resolve it.
 
 To adopt lexmit, fix any locale errors before or in the commit that adds the config. That commit
