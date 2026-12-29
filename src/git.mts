@@ -167,6 +167,11 @@ function parseBatchOutput(buffer: Buffer, counters: GitCounters): Map<string, Bl
     return blobs
 }
 
+// With a glob pathspec, * can't cross a slash. Local discovery skips subdirectories too.
+function localePathspec(localeDir: string) {
+    return `:(glob)${localeDir.replace(/[\\*?[\]]/gu, '\\$&')}/*.json`
+}
+
 export function createGitAdapter({
     cwd = process.cwd(),
     run = createGitRunner(cwd),
@@ -216,9 +221,42 @@ export function createGitAdapter({
             }
         },
 
-        firstParentChain(revision: string) {
-            const result = call(['rev-list', '--first-parent', revision])
-            return result.stdout.toString('utf8').split('\n').filter(Boolean)
+        // MERGE_HEAD can name an annotated tag. Resolve each id to the commit that will
+        // become a parent alongside HEAD.
+        mergeHeads(): string[] {
+            const result = call(['rev-parse', '--git-path', 'MERGE_HEAD'])
+            const path = result.stdout.toString('utf8').trim()
+            let text
+            try {
+                text = readFileSync(resolve(cwd ?? process.cwd(), path), 'utf8')
+            } catch (error) {
+                if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return []
+                throw error
+            }
+            return text
+                .split('\n')
+                .filter(Boolean)
+                .map((id) => {
+                    const commit = this.resolveRevision(id)
+                    if (!commit) throw new Error(`MERGE_HEAD names a missing commit ${id}`)
+                    return commit
+                })
+        },
+
+        // A shallow boundary on any side of a merge can hide commits after the baseline.
+        isCutOff(baseline: string, tips: string[]) {
+            const result = call(['rev-parse', '--git-path', 'shallow'])
+            const path = result.stdout.toString('utf8').trim()
+            const cut = new Set(
+                readFileSync(resolve(cwd ?? process.cwd(), path), 'utf8')
+                    .split('\n')
+                    .filter(Boolean)
+            )
+            const commits = call(['rev-list', ...tips, `^${baseline}`])
+            return commits.stdout
+                .toString('utf8')
+                .split('\n')
+                .some((id) => cut.has(id))
         },
 
         // The newest commit on the first-parent chain whose diff adds path, or undefined if
@@ -244,18 +282,44 @@ export function createGitAdapter({
             return id
         },
 
-        // Glob pathspecs keep * within one directory level, like local locale discovery.
-        firstParentRevisions(baseline: string, revision: string, localeDir: string) {
-            const directory = localeDir.replace(/[\\*?[\]]/gu, '\\$&')
+        // After the baseline, list locale changes and every merge, parents first.
+        // Git rewrites each omitted parent to the nearest ancestor it lists. An unlisted
+        // parent other than the baseline is on a branch that split off before the baseline.
+        localeCommits(baseline: string, tips: string[], localeDir: string) {
             const result = call([
                 'rev-list',
-                '--first-parent',
+                '--topo-order',
                 '--reverse',
-                `${baseline}..${revision}`,
+                '--parents',
+                '--ancestry-path',
+                '--full-history',
+                ...tips,
+                `^${baseline}`,
                 '--',
-                `:(glob)${directory}/*.json`,
+                localePathspec(localeDir),
             ])
-            return result.stdout.toString('utf8').split('\n').filter(Boolean)
+            const lines = result.stdout.toString('utf8').split('\n').filter(Boolean)
+            return lines.map((line) => {
+                const [id, ...parents] = line.split(' ')
+                return { id: id!, parents }
+            })
+        },
+
+        // The newest locale change after the baseline in the tip's history, or undefined.
+        lastLocaleCommit(baseline: string, tip: string, localeDir: string) {
+            const result = call([
+                'rev-list',
+                '--topo-order',
+                '--parents',
+                '--ancestry-path',
+                '--full-history',
+                '-1',
+                tip,
+                `^${baseline}`,
+                '--',
+                localePathspec(localeDir),
+            ])
+            return result.stdout.toString('utf8').trim().split(' ')[0] || undefined
         },
 
         treeBlobs(revision: string, path: string) {
@@ -284,6 +348,7 @@ export function createGitAdapter({
                 [
                     'diff-tree',
                     '--stdin',
+                    '--always',
                     '--raw',
                     '-r',
                     '-z',
@@ -300,15 +365,18 @@ export function createGitAdapter({
                 throw new Error('git diff-tree returned a non-terminated record')
             const fields = result.stdout.toString('utf8').split('\0')
             let index = 0
+            let changed = false
+            let tree = trees.get(revisions[0]!)!
             function save() {
-                trees.set(
-                    revisions[index]!,
-                    new Map(
+                if (changed) {
+                    tree = new Map(
                         [...entries].sort(([left], [right]) =>
                             Buffer.compare(Buffer.from(left), Buffer.from(right))
                         )
                     )
-                )
+                }
+                trees.set(revisions[index]!, tree)
+                changed = false
             }
             for (let fieldIndex = 0; fieldIndex < fields.length; fieldIndex += 1) {
                 const field = fields[fieldIndex]!
@@ -337,6 +405,7 @@ export function createGitAdapter({
                     throw new Error('git diff-tree returned an invalid path')
                 if (oldMode !== '000000' && oldMode !== '160000' && entries.get(name) !== oldId)
                     throw new Error('git diff-tree disagrees with the preceding tree for ' + name)
+                changed = true
                 if (newMode === '000000' || newMode === '160000') {
                     entries.delete(name)
                     continue

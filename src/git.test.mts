@@ -47,7 +47,8 @@ test('batched trees match ls-tree through unrelated work, renames, modes, deleti
     git(cwd, ['add', '-A'])
     git(cwd, ['commit', '-qm', 'recreate'])
     const adapter = createGitAdapter({ cwd })
-    const revisions = [baseline, ...adapter.firstParentRevisions(baseline, 'HEAD', 'i18n')]
+    const commits = adapter.localeCommits(baseline, ['HEAD'], 'i18n')
+    const revisions = [baseline, ...commits.map(({ id }) => id)]
     const before = adapter.counters.gitCalls
     const trees = adapter.treesAtRevisions(revisions, 'i18n')
     assert.equal(adapter.counters.gitCalls - before, 2)
@@ -65,8 +66,42 @@ test('batched trees match ls-tree through unrelated work, renames, modes, deleti
     const { stats: batchedStats, ...batchedResult } = batched
     const { stats: unbatchedStats, ...unbatchedResult } = unbatched
     assert.deepEqual(batchedResult, unbatchedResult)
-    assert.equal(batchedStats.gitCalls, 8)
-    assert.equal(unbatchedStats.gitCalls, 6 + revisions.length)
+    assert.equal(batchedStats.gitCalls, 10)
+    assert.equal(unbatchedStats.gitCalls, 8 + revisions.length)
+})
+
+test('a merge of two identical changes is still the last locale commit', (t) => {
+    const cwd = mkdtempSync(join(tmpdir(), 'lexmit-i18n-git-merge-'))
+    t.after(() => rmSync(cwd, { recursive: true, force: true }))
+    git(cwd, ['init', '-q', '-b', 'main'])
+    git(cwd, ['config', 'user.name', 'Git Test'])
+    git(cwd, ['config', 'user.email', 'git@example.test'])
+    git(cwd, ['config', 'commit.gpgsign', 'false'])
+    mkdirSync(join(cwd, 'i18n'))
+    function change(text: string) {
+        writeFileSync(join(cwd, 'i18n/de.json'), JSON.stringify({ a: text }))
+        git(cwd, ['add', '-A'])
+        git(cwd, ['commit', '-qm', text])
+        return git(cwd, ['rev-parse', 'HEAD'])
+    }
+    const base = change('A')
+    git(cwd, ['checkout', '-q', '-b', 'side'])
+    const side = change('B')
+    git(cwd, ['checkout', '-q', 'main'])
+    writeFileSync(join(cwd, 'main.txt'), 'main')
+    const main = change('B')
+    git(cwd, ['merge', '-q', '-m', 'merge', 'side'])
+    const merge = git(cwd, ['rev-parse', 'HEAD'])
+    git(cwd, ['commit', '-q', '--allow-empty', '-m', 'unrelated'])
+
+    const adapter = createGitAdapter({ cwd })
+    assert.equal(adapter.lastLocaleCommit(base, 'HEAD', 'i18n'), merge)
+    assert.equal(adapter.lastLocaleCommit(base, 'side', 'i18n'), side)
+    assert.equal(adapter.lastLocaleCommit(base, base, 'i18n'), undefined)
+    assert.deepEqual(adapter.localeCommits(base, ['HEAD'], 'i18n').at(-1), {
+        id: merge,
+        parents: [main, side],
+    })
 })
 
 test('pathspec settings inherited from Git do not hide locale commits', (t) => {
@@ -89,7 +124,7 @@ test('pathspec settings inherited from Git do not hide locale commits', (t) => {
         process.env[variable] = '1'
         try {
             const adapter = createGitAdapter({ cwd })
-            assert.equal(adapter.firstParentRevisions(base, 'HEAD', 'i18n').length, 1, variable)
+            assert.equal(adapter.localeCommits(base, ['HEAD'], 'i18n').length, 1, variable)
             assert.equal(adapter.treeBlobs('HEAD', 'i18n').size, 1, variable)
         } finally {
             if (previous === undefined) delete process.env[variable]
