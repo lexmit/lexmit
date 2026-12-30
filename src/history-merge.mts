@@ -27,9 +27,11 @@ import {
 // Only the files at its tip count.
 export type MergeSide = { snapshot: HistorySnapshot; state: HistoryState | undefined }
 
-// HEAD comes first in a merge in progress. changed holds the ids of the entries written since
-// the sides split.
-export type Merging = { sides: MergeSide[]; changed: Set<string> }
+// Ids of the entries written since the sides split. Each has one bit per side that wrote it.
+export type ChangedEntries = ReadonlyMap<string, bigint>
+
+// HEAD comes first in a merge in progress.
+export type Merging = { sides: MergeSide[]; changed: ChangedEntries }
 
 type SideEntry = {
     value: TargetValue
@@ -51,13 +53,16 @@ const PROVENANCE_RANK: PendingProvenance[] = [
     PENDING_PROVENANCE.SOURCE_CHANGE,
 ]
 
-// Ids of the entries written since the sides split. Parents precede their children in commits.
-// Both parents and sides are indexes into commits.
+function sideBit(index: number) {
+    return 1n << BigInt(index)
+}
+
+// Parents precede their children in commits. Both parents and sides are indexes into commits.
 export function changedSinceSplit(
     commits: readonly { parents: readonly number[]; changed: readonly string[] }[],
     sides: readonly (number | undefined)[]
-): Set<string> {
-    const bits = sides.map((_, index) => 1n << BigInt(index))
+): ChangedEntries {
+    const bits = sides.map((_, index) => sideBit(index))
     const everyone = sides.reduce<bigint>(
         (all, side, index) => (side === undefined ? all : all | bits[index]!),
         0n
@@ -74,14 +79,14 @@ export function changedSinceSplit(
     }
     sides.forEach((side, index) => side !== undefined && reach(side, bits[index]!))
 
-    const changed = new Set<string>()
+    const changed = new Map<string, bigint>()
     for (let position = Math.max(...reachedBy.keys()); partial > 0; position -= 1) {
         const by = reachedBy.get(position)
         if (by === undefined) continue
         const commit = commits[position]!
         if (by !== everyone) {
             partial -= 1
-            for (const id of commit.changed) changed.add(id)
+            for (const id of commit.changed) changed.set(id, (changed.get(id) ?? 0n) | by)
         }
         for (const parent of commit.parents) reach(parent, by)
     }
@@ -125,8 +130,7 @@ function lineageOf(entry: HistoryEntry) {
     return entry.pending?.lineageCheckpoint ?? entry.checkpoint
 }
 
-// Set accepts when the merge itself accepts the checkpoint's pair.
-type Decision = Pick<HistoryEntry, 'checkpoint' | 'pending'> & { accepts?: true }
+type Decision = Pick<HistoryEntry, 'checkpoint' | 'pending'>
 
 // If only an unreplayed branch has this unmarked text, use the English at its tip.
 // The text needs review if the merged English differs.
@@ -140,7 +144,7 @@ function unreplayedDecision(merged: Merged, sides: SideEntry[], text: string) {
     const tip = smallest(holding, (side) => side.revision)
     if (tip?.sourceText === undefined || sourceText === undefined) return undefined
     const checkpoint = checkpointOf(tip.sourceText, text, tip.revision)
-    return { checkpoint, pending: sourceChange(merged, text, checkpoint), accepts: true } as const
+    return { checkpoint, pending: sourceChange(merged, text, checkpoint) }
 }
 
 // Return undefined to use the change from the first parent, as when the merge wrote new text.
@@ -192,7 +196,7 @@ function mergeDecision(
         // No side has this text unmarked, so the merge itself removed the marker, as a Keep does.
         if (marked.length > 0 && !sides.some(holds(TARGET_VALUE_KIND.ACCEPTED))) {
             const checkpoint = accepted ?? checkpointOf(sourceText, text, merged.revision)
-            return { checkpoint, pending: null, accepts: true }
+            return { checkpoint, pending: null }
         }
         // English returning to accepted wording ends a Review, but not one somebody asked for.
         if (accepted && !request) return { checkpoint: accepted, pending: null }
@@ -284,13 +288,32 @@ export function textsLeftInReview(
     })
 }
 
+function sameValue(a: TargetValue, b: TargetValue) {
+    const textOf = (value: TargetValue) =>
+        'targetText' in value ? value.targetText : 'sourceText' in value ? value.sourceText : ''
+    return a.kind === b.kind && textOf(a) === textOf(b)
+}
+
+function sameEntry(a: HistoryEntry, b: HistoryEntry | undefined) {
+    return (
+        b !== undefined &&
+        a.checkpoint === b.checkpoint &&
+        a.lastProvenCheckpoint === b.lastProvenCheckpoint &&
+        a.pending === b.pending &&
+        a.gapIds.size === 0 &&
+        b.gapIds.size === 0 &&
+        a.acceptedPairs.size === b.acceptedPairs.size &&
+        [...a.acceptedPairs].every(([pair, checkpoint]) => b.acceptedPairs.get(pair) === checkpoint)
+    )
+}
+
 // Apply the merge to the first side's state and return its events. Reconcile only entries
 // changed since the sides split or touched by the merge itself.
 export function applyMerge(
     state: HistoryState,
     sides: readonly MergeSide[],
     next: HistorySnapshot,
-    changed: ReadonlySet<string>
+    changed: ChangedEntries
 ): HistoryEvent[] {
     const { revision } = next
     const first = sides[0]!.snapshot
@@ -298,7 +321,7 @@ export function applyMerge(
     const candidates = new Map<string, { locale: string; key: string }>()
     const add = (locale: string, key: string) =>
         candidates.set(entryId(locale, key), { locale, key })
-    for (const id of changed) {
+    for (const id of changed.keys()) {
         for (const side of sides) {
             const entry = side.state?.entries.get(id)
             if (entry) add(entry.locale, entry.key)
@@ -316,13 +339,15 @@ export function applyMerge(
         locale,
         key,
         sides: sideEntries(sides, locale, key),
+        entries: sides.map((side) => side.state?.entries.get(id)),
     }))
     applyEvidenceGaps(state, first, next)
     const events = applyEvents(state, transition)
 
     const unreadable = new Set(next.gaps.map((gap) => gap.locale))
     const reviewed = new Set<string>()
-    for (const { id, locale, key, sides: known } of before) {
+    const copied = new Set<string>()
+    for (const { id, locale, key, sides: known, entries } of before) {
         const own = state.entries.get(id)
         const acceptedPairs = poolAcceptedPairs(known)
         const merged = {
@@ -341,7 +366,7 @@ export function applyMerge(
             continue
         }
         const { checkpoint, pending } = decision
-        if (checkpoint && decision.accepts) {
+        if (checkpoint) {
             const pair = pairKey(checkpoint.sourceText, checkpoint.targetText)
             if (!acceptedPairs.has(pair)) acceptedPairs.set(pair, checkpoint)
         }
@@ -349,7 +374,7 @@ export function applyMerge(
             reviewed.add(id)
         }
         const lastProven = known.map((side) => side.entry?.lastProvenCheckpoint).find(Boolean)
-        putEntry(state, {
+        const entry = putEntry(state, {
             locale,
             key,
             checkpoint,
@@ -359,7 +384,19 @@ export function applyMerge(
             gapIds: new Set(),
             owner: state.owner,
         })
+        const by = changed.get(id)
+        const isCopy = known.every(
+            (side, index) =>
+                (by !== undefined && (by & sideBit(index)) === 0n) ||
+                (side.sourceText === merged.sourceText &&
+                    sameValue(side.value, merged.value) &&
+                    sameEntry(entry, entries[index]))
+        )
+        if (isCopy) copied.add(id)
     }
+    // Leave out entries that match every side that changed them. Their own commits already
+    // list them, and later merges would otherwise go through all of them again.
+    if (state.changed) state.changed = state.changed.filter((id) => !copied.has(id))
     // The diff against the first parent can look like an acceptance when the merge
     // took text from another side that still needs review.
     return events.map((event) =>

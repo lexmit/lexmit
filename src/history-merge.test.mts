@@ -218,6 +218,36 @@ const cases: { name: string; graph: Graph; state: string; acceptedFor?: string }
         acceptedFor: 'A',
     },
     {
+        name: 'removing the marker in the merge itself is a Keep',
+        graph: {
+            base: [[], ['A', 'X']],
+            one: [['base'], ['A', '? X']],
+            two: [['base'], ['A', '? X']],
+            merge: [
+                ['one', 'two'],
+                ['A', 'X'],
+            ],
+        },
+        state: 'accepted',
+        acceptedFor: 'A',
+    },
+    {
+        name: 'a Keep made in the merge counts again when a later English change is reverted',
+        graph: {
+            base: [[], ['A', 'X']],
+            one: [['base'], ['A', '? X']],
+            two: [['base'], ['B', '? X']],
+            kept: [
+                ['one', 'two'],
+                ['B', 'X'],
+            ],
+            changed: [['kept'], ['A', 'X']],
+            merge: [['changed'], ['B', 'X']],
+        },
+        state: 'accepted',
+        acceptedFor: 'B',
+    },
+    {
         name: 'removing the marker in the merge itself is a Keep that lasts',
         graph: {
             base: [[], ['A', 'X']],
@@ -715,5 +745,231 @@ test('English that returned on one side ends the request, whichever side comes f
 test('merging touches only entries that changed since the sides split', () => {
     const { graph } = cases[0]!
     const history = replay(graph, 'english', { merging: ['german'] })
-    assert.deepEqual([...history.merging!.changed], [entryId('de', 'a')])
+    assert.deepEqual([...history.merging!.changed.keys()], [entryId('de', 'a')])
+})
+
+test('later merges skip what a merge copied from the side that changed it', () => {
+    const graph: Graph = {
+        base: [[], ['A', 'X']],
+        german: [['base'], ['A', 'Y']],
+        other: [['base'], ['A', 'X']],
+        copied: [
+            ['other', 'german'],
+            ['A', 'Y'],
+        ],
+        dropped: [
+            ['other', 'german'],
+            ['A', 'X'],
+        ],
+        edited: [['copied'], ['A', 'Z']],
+        later: [['german'], ['A', 'Y']],
+    }
+    for (const swapped of [false, true]) {
+        const changedAfter = (head: string) => [
+            ...replay(graph, head, { swapped, merging: ['later'] }).merging!.changed.keys(),
+        ]
+        assert.deepEqual(changedAfter('copied'), [])
+        assert.deepEqual(changedAfter('dropped'), [entryId('de', 'a')])
+        assert.deepEqual(changedAfter('edited'), [entryId('de', 'a')])
+    }
+})
+
+test('an acceptance that filled an evidence gap holds when the repaired branch merges again', () => {
+    const graph: Graph = {
+        base: [[], ['A', 'X']],
+        other: [['base'], ['A', 'X']],
+        broken: [['base'], '{'],
+        fixed: [['broken'], ['A', 'X']],
+        merge: [
+            ['other', 'fixed'],
+            ['A', 'X'],
+        ],
+        later: [['fixed'], ['A', 'X']],
+        again: [
+            ['merge', 'later'],
+            ['A', 'X'],
+        ],
+    }
+    for (const swapped of [false, true]) {
+        assert.equal(german(replay(graph, 'again', { swapped }))!.effectiveState, 'accepted')
+    }
+})
+
+// An earlier merge drops the marker of an open request.
+const droppedRequest: Graph = {
+    base: [[], ['A', 'X']],
+    request: [['base'], ['A', '? X']],
+    english: [['request'], ['B', '? X']],
+    keep: [['english'], ['B', 'X']],
+    restored: [['english'], ['A', '? X']],
+    dropped: [
+        ['keep', 'restored'],
+        ['A', 'X'],
+    ],
+}
+
+const syncs: { name: string; graph: Graph; writes: string }[] = [
+    {
+        name: 'keeps a marker the merge added to text accepted on both sides',
+        graph: {
+            base: [[], ['A', 'X']],
+            one: [['base'], ['A', 'X']],
+            two: [['base'], ['A', 'X']],
+            head: [
+                ['one', 'two'],
+                ['A', '? X'],
+            ],
+        },
+        writes: '? X',
+    },
+    {
+        name: 'clears a marker written for English the merge took back',
+        graph: {
+            base: [[], ['A', 'X']],
+            english: [['base'], ['B', 'X']],
+            bot: [['english'], ['B', '? X']],
+            other: [['base'], ['A', 'X']],
+            head: [
+                ['other', 'bot'],
+                ['A', '? X'],
+            ],
+        },
+        writes: 'X',
+    },
+    {
+        name: 'accepts a pair from either side after the merge wrote new text',
+        graph: {
+            base: [[], ['A', 'X']],
+            english: [['base'], ['B', 'X']],
+            german: [['base'], ['A', 'Y']],
+            merge: [
+                ['english', 'german'],
+                ['B', 'Z'],
+            ],
+            changed: [['merge'], ['B', 'Y']],
+            head: [['changed'], ['A', 'Y']],
+        },
+        writes: 'Y',
+    },
+    {
+        name: 'accepts new text of a merge when its English returns',
+        graph: {
+            base: [[], ['A', 'X']],
+            one: [['base'], ['B', 'X']],
+            two: [['base'], ['B', 'X']],
+            merge: [
+                ['one', 'two'],
+                ['B', 'Z'],
+            ],
+            changed: [['merge'], ['A', 'Z']],
+            bot: [['changed'], ['A', '? Z']],
+            head: [['bot'], ['B', '? Z']],
+        },
+        writes: 'Z',
+    },
+    {
+        name: 'keeps a dropped request after merging a marker for other English',
+        graph: {
+            ...droppedRequest,
+            changed: [['base'], ['C', 'X']],
+            bot: [['changed'], ['C', '? X']],
+            merge: [
+                ['dropped', 'bot'],
+                ['C', '? X'],
+            ],
+            head: [['merge'], ['A', '? X']],
+        },
+        writes: '? X',
+    },
+    {
+        name: 'forgets a dropped request once English returned to accepted wording',
+        graph: {
+            ...droppedRequest,
+            returned: [['dropped'], ['B', 'X']],
+            changed: [['base'], ['C', 'X']],
+            merge: [
+                ['returned', 'changed'],
+                ['C', 'X'],
+            ],
+            bot: [['merge'], ['C', '? X']],
+            head: [['bot'], ['B', '? X']],
+        },
+        writes: 'X',
+    },
+    {
+        name: 'keeps a request that only one of two merged branches has seen',
+        graph: {
+            base: [[], ['A', 'X']],
+            request: [['base'], ['A', '? X']],
+            english: [['base'], ['B', 'X']],
+            merged: [
+                ['english', 'request'],
+                ['B', '? X'],
+            ],
+            bot: [['english'], ['B', '? X']],
+            both: [
+                ['bot', 'merged'],
+                ['B', '? X'],
+            ],
+            head: [['both'], ['A', '? X']],
+        },
+        writes: '? X',
+    },
+]
+
+for (const { name, graph, writes } of syncs) {
+    test(`sync ${name}`, () => {
+        for (const swapped of [false, true]) {
+            const history = replay(graph, Object.keys(graph).at(-1)!, { swapped })
+            const sourceBundle = Object.fromEntries(history.snapshot.source)
+            const plan = planI18nSync({ history, sourceBundle })
+            assert.equal(plan.locales[0]!.bundle.a, writes)
+        }
+    })
+}
+
+test('a marker the merge put on text from a branch older than the baseline is a request', () => {
+    const graph: Graph = {
+        before: [[], ['A', 'X']],
+        base: [['before'], ['A', 'X']],
+        old: [['before'], ['A', 'Y']],
+        merge: [
+            ['base', 'old'],
+            ['A', '? Y'],
+        ],
+    }
+    const history = replay(graph, 'merge')
+    const plan = planI18nSync({ history, sourceBundle: { z: 'z', a: 'A' } })
+    assert.equal(plan.locales[0]!.bundle.a, '? Y')
+})
+
+test('a merged branch with an orphan marker or unreadable files does not stop replay', () => {
+    const graph: Graph = {
+        before: [[], ['A', 'X']],
+        base: [['before'], ['A', 'X']],
+        gone: [['base'], ['A', null]],
+        orphan: [['gone'], ['A', '? Y']],
+        fixed: [['orphan'], ['A', 'Y']],
+        english: [['base'], ['B', 'X']],
+        merge: [
+            ['english', 'fixed'],
+            ['B', 'Y'],
+        ],
+        old: [['before'], '{"z":null}'],
+        next: [
+            ['merge', 'old'],
+            ['B', 'Y'],
+        ],
+    }
+    assert.equal(german(replay(graph, 'merge'))!.effectiveState, 'review')
+    assert.equal(german(replay(graph, 'next'))!.effectiveState, 'review')
+})
+
+test('a merge in progress stops when HEAD has a file replay cannot read', () => {
+    const graph: Graph = {
+        base: [[], ['A', 'X']],
+        broken: [['base'], '{'],
+        other: [['base'], ['A', 'Y']],
+    }
+    assert.throws(() => replay(graph, 'broken', { merging: ['other'] }), /de/u)
 })
