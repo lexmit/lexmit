@@ -15,6 +15,7 @@ import {
     analyzeRepairableProspective,
     BASELINE_ORIGIN,
     EFFECTIVE_STATE,
+    I18nHistoryStateError,
     stagedSnapshot,
     summarizeHistory,
     assertHistoryDecisionEvidence,
@@ -349,6 +350,12 @@ function replaySquash(
     // If the pull request adds the config, its squash commit becomes the baseline.
     const adopting =
         baselineOrigin === BASELINE_ORIGIN.DERIVED && git.treeBlobs(base, CONFIG_FILE).size === 0
+    if (!adopting && !git.isAncestor(baseline, base)) {
+        throw new Error(
+            'historyBaseline must name a commit on the base branch. ' +
+                'A squash drops the commits of this pull request.'
+        )
+    }
     try {
         const history = adopting
             ? analyzeAdoptingSnapshot(snapshot)
@@ -367,7 +374,11 @@ function replaySquash(
         return validateAuthoritativePlan(history, planI18nSync({ history, sourceBundle }))
     } catch (error) {
         const problem = `After a squash merge, verify or sync would fail on the base branch. ${errorMessage(error)}`
-        throw new Error(problem, { cause: error })
+        const advice =
+            error instanceof I18nHistoryStateError && error.locale
+                ? `\nReview it with lexmit review ${error.locale} and commit before you squash.`
+                : ''
+        throw new Error(problem + advice, { cause: error })
     }
 }
 

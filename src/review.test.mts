@@ -992,6 +992,28 @@ for (const [name, change] of [
     })
 }
 
+test('review reads both sides once a merge starts while a prompt is open', async () => {
+    const result = await reviewWhile([
+        [
+            's',
+            (directory) => {
+                // This side still has the old translation of b unmarked under the new English.
+                git(directory, ['switch', '-q', '-c', 'other', 'HEAD~1'])
+                commitLocales(directory, { en: { a: 'A2', b: 'B2', c: 'C2' } }, 'other')
+                const other = git(directory, ['rev-parse', 'HEAD'])
+                git(directory, ['switch', '-q', '-'])
+                writeFileSync(join(directory, '.git', 'MERGE_HEAD'), `${other}\n`)
+            },
+        ],
+        ['s'],
+        ['s'],
+    ])
+    assert.equal(result.stderr, '')
+    const [before, after] = result.stdout.split('[2/3] b')
+    assert.doesNotMatch(before!, /Keep unavailable/u)
+    assert.match(after!, /Keep unavailable/u)
+})
+
 test('review shows current text and passes over entries settled meanwhile', async () => {
     const result = await reviewWhile([
         [
@@ -1027,9 +1049,13 @@ for (const [name, change, message] of [
     [
         'HEAD moves',
         (directory) => git(directory, ['commit', '-q', '--allow-empty', '-m', 'elsewhere']),
-        /HEAD moved before the save\./,
+        /HEAD or the merge changed before the save\./,
     ],
-    ['a merge starts', (directory) => startMerge(directory), /HEAD moved before the save\./],
+    [
+        'a merge starts',
+        (directory) => startMerge(directory),
+        /HEAD or the merge changed before the save\./,
+    ],
 ] satisfies [string, Change, RegExp][]) {
     test(`review does not replace the locale if ${name} before the rename`, async (t) => {
         let directory = ''

@@ -442,13 +442,21 @@ function assertHistoryAvailable(
             baseline
         )
     }
-    if (!git.resolveRevision(baseline)) {
+    const commit = git.resolveRevision(baseline)
+    if (!commit) {
         const shallow = git.isShallow()
         throw new I18nHistoryUnavailableError(
             HISTORY_UNAVAILABLE.BASELINE_MISSING,
             shallow
                 ? `Baseline ${baseline} is absent from this shallow checkout.`
                 : `Baseline ${baseline} is not present in this repository.`,
+            baseline
+        )
+    }
+    if (commit !== baseline) {
+        throw new I18nHistoryUnavailableError(
+            HISTORY_UNAVAILABLE.BASELINE_MISSING,
+            `Baseline ${baseline} is a tag. Use its commit ${commit} instead.`,
             baseline
         )
     }

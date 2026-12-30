@@ -98,6 +98,9 @@ test('a merge of two identical changes is still the last locale commit', (t) => 
     assert.equal(adapter.lastLocaleCommit(base, 'HEAD', 'i18n'), merge)
     assert.equal(adapter.lastLocaleCommit(base, 'side', 'i18n'), side)
     assert.equal(adapter.lastLocaleCommit(base, base, 'i18n'), undefined)
+    // side doesn't contain main, so nothing on it comes after that baseline.
+    assert.equal(adapter.lastLocaleCommit(main, 'side', 'i18n'), undefined)
+    assert.deepEqual(adapter.localeCommits(main, ['HEAD'], 'i18n'), [])
     assert.deepEqual(adapter.localeCommits(base, ['HEAD'], 'i18n').at(-1), {
         id: merge,
         parents: [main, side],

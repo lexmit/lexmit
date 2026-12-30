@@ -482,8 +482,48 @@ test('--squash reports a marker that would lose its history', async () => {
         assert.equal(status, 1)
         assert.match(
             output,
-            /After a squash merge, verify or sync would fail on the base branch\./u
+            /would fail on the base branch\..*\nReview it with lexmit review de and commit/u
         )
+
+        git(cwd, ['switch', '-q', 'feature'])
+        write('B', 'Y')
+        git(cwd, ['commit', '-qam', 'keep'])
+        pullRequest(cwd, main, 'feature')
+        const reviewed = verifySquash(cwd, baseline)
+        assert.equal(reviewed.status, 0, reviewed.output)
+    })
+})
+
+test('--squash refuses a baseline the squash would drop', async () => {
+    await withFixture(({ cwd, write }) => {
+        const main = git(cwd, ['branch', '--show-current'])
+        git(cwd, ['switch', '-q', '-c', 'feature'])
+        write('A', 'Y')
+        git(cwd, ['commit', '-qam', 'translate'])
+        const own = git(cwd, ['rev-parse', 'HEAD'])
+        pullRequest(cwd, main, 'feature')
+        const { status, output } = verifySquash(cwd, own)
+        assert.equal(status, 1)
+        assert.match(output, /historyBaseline must name a commit on the base branch\./u)
+    })
+})
+
+test('--squash passes when sync would clear the marker after a merge commit too', async () => {
+    await withFixture(({ cwd, baseline, write }) => {
+        const main = git(cwd, ['branch', '--show-current'])
+        git(cwd, ['switch', '-q', '-c', 'feature'])
+        git(cwd, ['commit', '-q', '--allow-empty', '-m', 'unrelated'])
+        git(cwd, ['switch', '-q', main])
+        write('B', 'X')
+        git(cwd, ['commit', '-qam', 'change English'])
+        write('B', '? X')
+        git(cwd, ['commit', '-qam', 'sync'])
+        git(cwd, ['switch', '-q', '--detach', main])
+        git(cwd, ['merge', '-q', '--no-ff', '--no-commit', 'feature'])
+        write('A', '? X')
+        git(cwd, ['commit', '-qam', 'pull request that restores the English'])
+        const { status, output } = verifySquash(cwd, baseline)
+        assert.equal(status, 0, output)
     })
 })
 
@@ -582,7 +622,9 @@ test('--squash reports broken history that only a merge commit would get past', 
 })
 
 test('--squash refuses a checkout that is not a merge', async () => {
-    await withFixture(({ cwd, baseline }) => {
+    await withFixture(({ cwd, baseline, write }) => {
+        write('A', 'Y')
+        git(cwd, ['commit', '-qam', 'an ordinary commit'])
         const { status, output } = verifySquash(cwd, baseline)
         assert.equal(status, 1)
         assert.match(output, /--squash needs the merge commit GitHub creates/u)

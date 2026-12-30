@@ -723,7 +723,9 @@ export async function runI18nReview(
             stdout,
             write: (path, bundle) =>
                 write(path, bundle, () => {
-                    if (position() !== replayed) throw new Error('HEAD moved before the save.')
+                    if (position() !== replayed) {
+                        throw new Error('HEAD or the merge changed before the save.')
+                    }
                     unchanged(...files)
                 }),
             reload,
