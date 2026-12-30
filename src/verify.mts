@@ -15,8 +15,6 @@ import {
     analyzeRepairableProspective,
     BASELINE_ORIGIN,
     EFFECTIVE_STATE,
-    I18nHistoryStateError,
-    resolveHistoryBaseline,
     stagedSnapshot,
     summarizeHistory,
     assertHistoryDecisionEvidence,
@@ -25,7 +23,12 @@ import {
     workingTreeSnapshot,
 } from './history.mts'
 import { createGitAdapter } from './git.mts'
-import { planI18nSync, validateCurrentInput, validatePlannedBundles } from './sync.mts'
+import {
+    planI18nSync,
+    validateAuthoritativePlan,
+    validateCurrentInput,
+    validatePlannedBundles,
+} from './sync.mts'
 
 type EnforcementOptions = {
     cwd?: string
@@ -316,47 +319,9 @@ export function checkStagedI18n(options: EnforcementOptions = {}) {
 // files but drops the branch's history, so a key in Review after the merge can become Accepted.
 export function checkSquash(options: EnforcementOptions = {}) {
     const result = checkI18nSemantics(options)
-    const acceptedBySquash = findAcceptedBySquash(options)
-    return { ...result, pass: acceptedBySquash.length === 0, acceptedBySquash }
-}
-
-function findAcceptedBySquash(options: EnforcementOptions) {
-    const cwd = options.cwd ?? lexmitConfig().root
-    const localeDir = options.localeDir ?? lexmitConfig().localeDir
-    const git = options.git ?? createGitAdapter({ cwd })
-    const base = git.resolveRevision('HEAD^1')
-    const branch = git.resolveRevision('HEAD^2')
-    if (!base || !branch) {
-        throw new Error('--squash needs the merge commit GitHub creates for a pull request.')
-    }
-    const { commit: baseline, origin } = options.baseline
-        ? { commit: options.baseline, origin: undefined }
-        : resolveHistoryBaseline({ cwd, git })
-    // This pull request adds the config, so its squash commit becomes the baseline.
-    if (origin === BASELINE_ORIGIN.DERIVED && !git.isAncestor(baseline, base)) return []
-
-    const { merging, ...history } = analyzeCommittedHistory({
-        cwd,
-        localeDir,
-        baseline,
-        git,
-        revision: base,
-        merging: [branch],
-        allowUnreadableHead: true,
-    })
-    if (!merging) return []
-    const snapshot = options.snapshot ?? workingTreeSnapshot(cwd, localeDir)
-    const merged = summarizeHistory(analyzeRepairableProspective({ ...history, merging }, snapshot))
-    let squashed
-    try {
-        squashed = summarizeHistory(analyzeRepairableProspective(history, snapshot))
-    } catch (error) {
-        if (error instanceof I18nHistoryStateError) {
-            error.message = `A squash merge would stop replay on the base branch. ${error.message}`
-        }
-        throw error
-    }
-    return [...merged.locales].flatMap(([locale, { entries }]) =>
+    const merged = summarizeHistory(validateAuthoritativePlan(result.history, result.plan))
+    const squashed = summarizeHistory(replaySquash(result.history, options))
+    const acceptedBySquash = [...merged.locales].flatMap(([locale, { entries }]) =>
         [...entries]
             .filter(
                 ([key, entry]) =>
@@ -366,6 +331,44 @@ function findAcceptedBySquash(options: EnforcementOptions) {
             )
             .map(([key]) => ({ locale, key }))
     )
+    return { ...result, pass: acceptedBySquash.length === 0, acceptedBySquash }
+}
+
+// The base branch after the squash and the next sync, which can clear a `? ` marker.
+function replaySquash(
+    { baseline, baselineOrigin, snapshot }: HistoryAnalysis,
+    options: EnforcementOptions
+) {
+    const cwd = options.cwd ?? lexmitConfig().root
+    const localeDir = options.localeDir ?? lexmitConfig().localeDir
+    const git = options.git ?? createGitAdapter({ cwd })
+    const base = git.resolveRevision('HEAD^1')
+    if (!base || !git.resolveRevision('HEAD^2')) {
+        throw new Error('--squash needs the merge commit GitHub creates for a pull request.')
+    }
+    // If the pull request adds the config, its squash commit becomes the baseline.
+    const adopting =
+        baselineOrigin === BASELINE_ORIGIN.DERIVED && git.treeBlobs(base, CONFIG_FILE).size === 0
+    try {
+        const history = adopting
+            ? analyzeAdoptingSnapshot(snapshot)
+            : analyzeRepairableProspective(
+                  analyzeCommittedHistory({
+                      cwd,
+                      localeDir,
+                      baseline,
+                      git,
+                      revision: base,
+                      allowUnreadableHead: true,
+                  }),
+                  snapshot
+              )
+        const { sourceBundle } = snapshotBundles(snapshot)
+        return validateAuthoritativePlan(history, planI18nSync({ history, sourceBundle }))
+    } catch (error) {
+        const problem = `After a squash merge, verify or sync would fail on the base branch. ${errorMessage(error)}`
+        throw new Error(problem, { cause: error })
+    }
 }
 
 function formatSquashFailure(entries: { locale: string; key: string }[]) {
@@ -373,7 +376,7 @@ function formatSquashFailure(entries: { locale: string; key: string }[]) {
         'These translations need review, but a squash merge would accept them:',
         ...entries.map(({ locale, key }) => `  ${locale} ${key}`),
         '',
-        'Merge the base branch into this one, then review them with:',
+        'Merge the base branch into this one, run lexmit sync and commit, then review them with:',
         ...[...new Set(entries.map(({ locale }) => locale))].map(
             (locale) => `  lexmit review ${locale}`
         ),
@@ -447,8 +450,7 @@ export function runI18nEnforcement(
         }
         return 0
     } catch (error) {
-        const command = synchronized ? 'lexmit verify --synchronized' : 'lexmit verify'
-        stderr.write(`${command}: ${errorMessage(error)}\n`)
+        stderr.write(`${['lexmit verify', ...args].join(' ')}: ${errorMessage(error)}\n`)
         return 1
     }
 }

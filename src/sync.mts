@@ -248,7 +248,8 @@ function plannedSnapshot(plan: SyncPlan) {
     )
 }
 
-function validateAuthoritativePlan(committedHistory: HistoryAnalysis, plan: SyncPlan) {
+// The history once the plan is committed. Throws if another sync would still change something.
+export function validateAuthoritativePlan(committedHistory: HistoryAnalysis, plan: SyncPlan) {
     const finalHistory = analyzeProspective(committedHistory, plannedSnapshot(plan))
     const summary = summarizeHistory(finalHistory)
     const errors = []

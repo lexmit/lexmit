@@ -240,7 +240,8 @@ on every pull request. It checks the pull request with the lexmit version pinned
 `package.json`, with full history and read-only access.
 
 If you squash pull requests, pass `squash: true` to `verify.yml`. The check then also fails when a
-squash would accept a translation that still needs review. It doesn't run again when the base branch
+squash would accept a translation that still needs review. The version pinned in `package.json` must
+have `lexmit verify --squash`, which 0.5.0 doesn't. The check doesn't run again when the base branch
 moves, so update the pull request's branch before you merge.
 
 ```yaml

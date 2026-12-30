@@ -480,23 +480,104 @@ test('--squash reports a marker that would lose its history', async () => {
 
         const { status, output } = verifySquash(cwd, baseline)
         assert.equal(status, 1)
-        assert.match(output, /A squash merge would stop replay on the base branch\./u)
+        assert.match(
+            output,
+            /After a squash merge, verify or sync would fail on the base branch\./u
+        )
     })
 })
 
-test('--squash passes a pull request that adopts lexmit', async () => {
+test('--squash checks a pull request that adopts lexmit as the new baseline', async () => {
+    const cases = [
+        { en: 'A', de: 'Y', status: 0, output: /Semantic check passed/u },
+        { en: 'B', de: 'X', status: 1, output: /squash merge would accept them:\n {2}de key\n/u },
+        {
+            en: 'B',
+            de: '? X',
+            status: 1,
+            output: /After a squash merge, verify or sync would fail/u,
+        },
+    ]
+    for (const { en, de, ...expected } of cases) {
+        await withFixture(({ cwd, write }) => {
+            const main = git(cwd, ['branch', '--show-current'])
+            git(cwd, ['switch', '-q', '-c', 'adopt'])
+            const config = { localeDir: 'i18n', contributorsFile: 'contributors.json' }
+            writeFileSync(join(cwd, 'lexmit.config.json'), JSON.stringify(config))
+            git(cwd, ['add', '-A'])
+            git(cwd, ['commit', '-qm', 'adopt'])
+            write(en, de)
+            git(cwd, ['commit', '-qam', 'change a locale file'])
+            pullRequest(cwd, main, 'adopt')
+            const { status, output } = verifySquash(cwd)
+            assert.equal(status, expected.status, output)
+            assert.match(output, expected.output)
+        })
+    }
+})
+
+test('--squash uses the squash as the baseline when the base branch dropped the config', async () => {
     await withFixture(({ cwd, write }) => {
         const main = git(cwd, ['branch', '--show-current'])
-        git(cwd, ['switch', '-q', '-c', 'adopt'])
         const config = { localeDir: 'i18n', contributorsFile: 'contributors.json' }
         writeFileSync(join(cwd, 'lexmit.config.json'), JSON.stringify(config))
         git(cwd, ['add', '-A'])
         git(cwd, ['commit', '-qm', 'adopt'])
+        const adopted = readFileSync(join(cwd, 'lexmit.config.json'))
+        git(cwd, ['rm', '-q', 'lexmit.config.json'])
+        git(cwd, ['commit', '-qm', 'drop lexmit'])
+        git(cwd, ['switch', '-q', '-c', 'feature', 'HEAD~1'])
+        git(cwd, ['merge', '-q', '--no-ff', '--no-commit', main])
+        writeFileSync(join(cwd, 'lexmit.config.json'), adopted)
+        git(cwd, ['add', '-A'])
+        git(cwd, ['commit', '-qm', 'keep lexmit'])
         write('B', 'X')
         git(cwd, ['commit', '-qam', 'change English'])
-        pullRequest(cwd, main, 'adopt')
+        pullRequest(cwd, main, 'feature')
         const { status, output } = verifySquash(cwd)
-        assert.equal(status, 0, output)
+        assert.equal(status, 1, output)
+        assert.match(output, /a squash merge would accept them:\n {2}de key\n/u)
+    })
+})
+
+test('--squash reports a review request that sync would clear after the squash', async () => {
+    await withFixture(({ cwd, baseline, write }) => {
+        const main = git(cwd, ['branch', '--show-current'])
+        write('B', 'X')
+        git(cwd, ['commit', '-qam', 'change English'])
+        git(cwd, ['switch', '-q', '-c', 'feature'])
+        write('A', 'X')
+        git(cwd, ['commit', '-qam', 'restore English'])
+        write('A', '? X')
+        git(cwd, ['commit', '-qam', 'request a review'])
+        pullRequest(cwd, main, 'feature')
+        const { status, output } = verifySquash(cwd, baseline)
+        assert.equal(status, 1)
+        assert.match(output, /a squash merge would accept them:\n {2}de key\n/u)
+    })
+})
+
+test('--squash reports broken history that only a merge commit would get past', async () => {
+    await withFixture(({ cwd, baseline, write }) => {
+        const main = git(cwd, ['branch', '--show-current'])
+        git(cwd, ['switch', '-q', '-c', 'feature'])
+        write('A', 'Y')
+        git(cwd, ['commit', '-qam', 'translate'])
+        write('B', '? Y')
+        git(cwd, ['commit', '-qam', 'change English'])
+        git(cwd, ['switch', '-q', main])
+        writeFileSync(join(cwd, 'i18n/de.json'), '{')
+        git(cwd, ['commit', '-qam', 'break'])
+        write('A', 'X')
+        git(cwd, ['commit', '-qam', 'repair'])
+        pullRequest(cwd, main, 'feature')
+        assert.equal(checkI18nSemantics({ cwd, baseline, localeDir: 'i18n' }).pass, true)
+        const { status, output } = verifySquash(cwd, baseline)
+        assert.equal(status, 1)
+        assert.match(
+            output,
+            /After a squash merge, verify or sync would fail.*Insufficient historical/u
+        )
     })
 })
 
