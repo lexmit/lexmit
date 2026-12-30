@@ -164,6 +164,7 @@ that no longer corresponds to a locale. Other files in `legend` are left alone.
 | `lexmit sync [locale]`        | Reconcile markers and structure of one or all languages |
 | `lexmit verify`               | Check translation data against Git history, for CI      |
 | `lexmit verify --staged`      | The same check for staged files, for a pre-commit hook  |
+| `lexmit verify --squash`      | The same check for a pull request you will squash       |
 | `lexmit presentation --check` | Check that the README table and images are current      |
 | `lexmit presentation --write` | Write the README table and images                       |
 | `lexmit serve --stdio`        | JSON interface on stdin/stdout for translator apps      |
@@ -240,9 +241,9 @@ on every pull request. It checks the pull request with the lexmit version pinned
 `package.json`, with full history and read-only access.
 
 If you squash pull requests, pass `squash: true` to `verify.yml`. The check then also fails when a
-squash would accept a translation that still needs review. The version pinned in `package.json` must
-have `lexmit verify --squash`, which 0.5.0 doesn't. The check doesn't run again when the base branch
-moves, so update the pull request's branch before you merge.
+squash would accept a translation that still needs review. The `verify.yml` tag in `uses:` and the
+version pinned in `package.json` must both be newer than 0.5.0. The check doesn't run again when the
+base branch moves, so update the pull request's branch before you merge.
 
 ```yaml
 with:

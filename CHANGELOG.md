@@ -11,6 +11,7 @@ GitHub Release notes, so entries are written for someone upgrading.
 - verify fails if a merged config commit has broken locale files.
 - historyBaseline can name any commit in the branch's history.
 - serve no longer returns baseline-not-first-parent.
+- sync, review, verify and serve read both sides of an open merge.
 - Cut the unpacked npm package size from 344 KB to 180 KB.
 - Cut verify time and memory use on long translation histories.
 - Each README status marker must appear once, alone on its line.

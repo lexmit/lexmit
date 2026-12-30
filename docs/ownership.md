@@ -97,7 +97,8 @@ A Keep counts for the English on the branch where you made it. With a merge comm
 both sides, whichever parent Git lists first. If the merge keeps that translation but takes newer
 English from the base branch, the key is in Review unless the pair was already accepted. An earlier
 acceptance doesn't count while either side still has a `? ` marker from a review somebody asked for,
-unless the other side has the same translation accepted for the merged English.
+unless the other side has the same translation accepted for the merged English. The request also
+counts if an earlier merge dropped its marker.
 
 A squash merge leaves one commit. If it removes the `? ` marker, lexmit sees a Keep for the newer
 English. If the translation was already unmarked and stays the same, the Keep disappears. A rebase
@@ -110,7 +111,8 @@ commit your decision before merging the feature branch.
 GitHub checks out for `pull_request` events. It also fails if `lexmit verify` would fail on the base
 branch after the squash, for example because a `? ` marker has no accepted translation before it. If
 the pull request adds `lexmit.config.json` without `historyBaseline`, its squash commit becomes the
-baseline.
+baseline. The check still replays every commit after the config. If one of them broke a locale file,
+combine the pull request into one commit first.
 
 During a merge, `lexmit sync`, `lexmit review` and `lexmit verify` read both sides even before
 you commit.
