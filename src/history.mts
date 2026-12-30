@@ -13,8 +13,8 @@ import {
     applyBaseline,
     applyEvents,
     applyEvidenceGaps,
-    cloneHistoryState,
     createHistoryState,
+    forkHistoryState,
     HISTORY_EVENT,
     normalize,
     PENDING_PROVENANCE,
@@ -27,16 +27,20 @@ import {
     type TargetEvent,
 } from './history-events.mts'
 
+import { applyMerge, changedSinceSplit, type MergeSide, type Merging } from './history-merge.mts'
+
 type Adapter = ReturnType<typeof createGitAdapter>
 export type HistoryGit = Pick<
     Adapter,
     | 'resolveRevision'
     | 'isShallow'
     | 'isAncestor'
-    | 'firstParentAddition'
+    | 'lastAddition'
     | 'hasLegacyGrafts'
-    | 'firstParentChain'
-    | 'firstParentRevisions'
+    | 'mergeHeads'
+    | 'isCutOff'
+    | 'localeCommits'
+    | 'lastLocaleCommit'
     | 'treeBlobs'
     | 'readBlobs'
     | 'indexBlobs'
@@ -65,6 +69,7 @@ export type HistoryAnalysis = {
     prospectiveEvents?: HistoryEvent[]
     prospective?: boolean
     gaps: EvidenceGap[]
+    merging?: Merging
     stats: {
         revisions: number
         gitCalls: number | undefined
@@ -120,7 +125,6 @@ const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 export const HISTORY_UNAVAILABLE = Object.freeze({
     BASELINE_MISSING: 'baseline-missing',
     BASELINE_NOT_ANCESTOR: 'baseline-not-ancestor',
-    BASELINE_NOT_FIRST_PARENT: 'baseline-not-first-parent',
     HISTORY_INCOMPLETE: 'history-incomplete',
     LEGACY_GRAFTS: 'legacy-grafts',
     REVISION_MISSING: 'revision-missing',
@@ -260,6 +264,7 @@ function parseTargets(flat: Record<string, string>, label: string) {
 function createBundleCache(counters: { bundleParses: number }) {
     const syntax = new Map<string, BundleObservation>()
     const flats = new Map<string, Record<string, string>>()
+    const sources = new Map<string, Map<string, string>>()
     const targets = new Map<string, Map<string, TargetValue>>()
     return {
         parse(id: string, text: string | GitBlobDecodeError): BundleObservation {
@@ -283,12 +288,16 @@ function createBundleCache(counters: { bundleParses: number }) {
             if (!flats.has(id)) flats.set(id, flattenForHistory(bundle, label))
             return flats.get(id)!
         },
+        source(id: string, flat: Record<string, string>) {
+            if (!sources.has(id)) sources.set(id, new Map(Object.entries(flat)))
+            return sources.get(id)!
+        },
         targets(id: string, flat: Record<string, string>, label: string) {
             if (!targets.has(id)) targets.set(id, parseTargets(flat, label))
             return targets.get(id)!
         },
         keepOnly(ids: ReadonlySet<string>) {
-            for (const known of [syntax, flats, targets]) {
+            for (const known of [syntax, flats, sources, targets]) {
                 for (const id of known.keys()) if (!ids.has(id)) known.delete(id)
             }
         },
@@ -303,13 +312,14 @@ function buildSnapshot(
     blobPaths: Map<string, string>,
     contents: ReadonlyMap<string, string | GitBlobDecodeError>,
     cache: ReturnType<typeof createBundleCache>,
-    { checkKeys = false } = {}
+    { checkKeys = false, fromGit = true } = {}
 ): HistorySnapshot {
     const snapshot: HistorySnapshot = {
         revision,
         source: new Map(),
         locales: new Map(),
         gaps: [],
+        ...(fromGit ? { blobs: new Map() } : {}),
         ...(checkKeys ? { bundles: new Map() } : {}),
     }
     let sourceSeen = false
@@ -341,11 +351,12 @@ function buildSnapshot(
         const conflict = checkKeys && typeof text === 'string' ? findKeyConflict(text) : undefined
         if (conflict) throw new I18nHistoryDataError(`${path}: ${conflict.message}`)
         snapshot.bundles?.set(localeId, parsed.value)
+        snapshot.blobs?.set(localeId, id)
         const label = localeId + '.json@' + revision
         try {
             const flat = cache.flat(id, parsed.value, label)
             if (localeId === SOURCE_LOCALE) {
-                for (const [key, value] of Object.entries(flat)) snapshot.source.set(key, value)
+                snapshot.source = cache.source(id, flat)
                 continue
             }
             snapshot.locales.set(localeId, { targets: cache.targets(id, flat, label) })
@@ -417,7 +428,12 @@ function assertSnapshotIntegrity(snapshot: HistorySnapshot) {
     }
 }
 
-function assertHistoryAvailable(git: HistoryGit, baseline: string, revision: string) {
+function assertHistoryAvailable(
+    git: HistoryGit,
+    baseline: string,
+    revision: string,
+    merging: string[] = []
+) {
     const head = git.resolveRevision(revision)
     if (!head) {
         throw new I18nHistoryUnavailableError(
@@ -426,13 +442,21 @@ function assertHistoryAvailable(git: HistoryGit, baseline: string, revision: str
             baseline
         )
     }
-    if (!git.resolveRevision(baseline)) {
+    const commit = git.resolveRevision(baseline)
+    if (!commit) {
         const shallow = git.isShallow()
         throw new I18nHistoryUnavailableError(
             HISTORY_UNAVAILABLE.BASELINE_MISSING,
             shallow
                 ? `Baseline ${baseline} is absent from this shallow checkout.`
                 : `Baseline ${baseline} is not present in this repository.`,
+            baseline
+        )
+    }
+    if (commit !== baseline) {
+        throw new I18nHistoryUnavailableError(
+            HISTORY_UNAVAILABLE.BASELINE_MISSING,
+            `Baseline ${baseline} is a tag. Use its commit ${commit} instead.`,
             baseline
         )
     }
@@ -444,27 +468,23 @@ function assertHistoryAvailable(git: HistoryGit, baseline: string, revision: str
         )
     }
 
-    const firstParentChain = git.firstParentChain(head)
-    if (firstParentChain.includes(baseline)) return head
-
-    if (git.isShallow()) {
+    const shallow = git.isShallow()
+    const descends = git.isAncestor(baseline, head)
+    if (!descends && !shallow) {
         throw new I18nHistoryUnavailableError(
-            HISTORY_UNAVAILABLE.HISTORY_INCOMPLETE,
-            `The first-parent path from ${revision} stops before baseline ${baseline}.`,
+            HISTORY_UNAVAILABLE.BASELINE_NOT_ANCESTOR,
+            `Baseline ${baseline} is not an ancestor of ${revision}.`,
             baseline
         )
     }
-
-    const baselineIsAncestor = git.isAncestor(baseline, head)
-    throw new I18nHistoryUnavailableError(
-        baselineIsAncestor
-            ? HISTORY_UNAVAILABLE.BASELINE_NOT_FIRST_PARENT
-            : HISTORY_UNAVAILABLE.BASELINE_NOT_ANCESTOR,
-        baselineIsAncestor
-            ? `Baseline ${baseline} is not on ${revision}'s first-parent chain.`
-            : `Baseline ${baseline} is not an ancestor of ${revision}.`,
-        baseline
-    )
+    if (shallow && (!descends || git.isCutOff(baseline, [head, ...merging]))) {
+        throw new I18nHistoryUnavailableError(
+            HISTORY_UNAVAILABLE.HISTORY_INCOMPLETE,
+            `The history between baseline ${baseline} and ${revision} is incomplete.`,
+            baseline
+        )
+    }
+    return head
 }
 
 const derivedBaselines = new Map<string, string>()
@@ -487,7 +507,7 @@ export function resolveHistoryBaseline({
 }: {
     cwd?: string
     config?: HistoryOptions['config']
-    git?: Pick<HistoryGit, 'isShallow' | 'resolveRevision' | 'firstParentAddition'>
+    git?: Pick<HistoryGit, 'isShallow' | 'resolveRevision' | 'lastAddition'>
     revision?: string
 } = {}): ResolvedBaseline {
     if (config.historyBaseline !== undefined) {
@@ -519,7 +539,7 @@ export function resolveHistoryBaseline({
     const path = relative(cwd ?? process.cwd(), join(config.root, CONFIG_FILE))
         .split(sep)
         .join('/')
-    const commit = head && adapter.firstParentAddition(path, head)
+    const commit = head && adapter.lastAddition(path, head)
     if (!commit) {
         throw new I18nHistoryUnavailableError(
             HISTORY_UNAVAILABLE.CONFIG_NOT_COMMITTED,
@@ -569,6 +589,14 @@ function resolveOptionBaseline(
     return resolveHistoryBaseline({ cwd, git, revision, config })
 }
 
+function isLocaleError(error: unknown) {
+    return (
+        error instanceof I18nHistoryDataError ||
+        error instanceof I18nHistoryStateError ||
+        error instanceof GitBlobDecodeError
+    )
+}
+
 // Invalid locale files at a derived baseline mean the config was committed before the fixes.
 // The validation error alone does not say why that commit was the one checked.
 function explainBaselineErrors(origin: BaselineOrigin | undefined) {
@@ -577,11 +605,7 @@ function explainBaselineErrors(origin: BaselineOrigin | undefined) {
         try {
             return step()
         } catch (error) {
-            if (
-                error instanceof I18nHistoryDataError ||
-                error instanceof I18nHistoryStateError ||
-                error instanceof GitBlobDecodeError
-            ) {
+            if (isLocaleError(error)) {
                 error.message += `\n${DERIVED_BASELINE_HINT}`
             }
             throw error
@@ -602,14 +626,16 @@ export function describeHistoryAvailability(options: HistoryOptions = {}) {
     }
 }
 
-// Yield snapshots oldest first. Cache only the current batch of blobs.
+type LoadedSnapshot = { snapshot: HistorySnapshot } | { error: Error }
+
+// Yield each revision's snapshot or error in order. Cache only the current batch of blobs.
 function* loadSnapshots(
     git: HistoryGit,
     revisions: string[],
     localeDir: string,
     cache: ReturnType<typeof createBundleCache>,
     localeId?: string
-) {
+): Generator<LoadedSnapshot> {
     const trees = git.treesAtRevisions
         ? [...git.treesAtRevisions(revisions, localeDir)]
         : revisions.map((revision): [string, Map<string, string>] => [
@@ -631,15 +657,34 @@ function* loadSnapshots(
         contents = new Map([...contents, ...read].filter(([id]) => wanted.has(id)))
         cache.keepOnly(wanted)
         for (const [revision, paths] of trees.slice(start, end)) {
-            yield buildSnapshot(revision, paths, contents, cache)
+            let loaded: LoadedSnapshot
+            try {
+                loaded = { snapshot: buildSnapshot(revision, paths, contents, cache) }
+            } catch (error) {
+                if (!isLocaleError(error)) throw error
+                loaded = { error }
+            }
+            yield loaded
         }
     }
 }
 
+const pendingKeysOf = new WeakMap<Map<string, TargetValue>, string[]>()
+
+function pendingKeys(targets: Map<string, TargetValue>) {
+    let keys = pendingKeysOf.get(targets)
+    if (!keys) {
+        keys = [...targets].flatMap(([key, value]) =>
+            value.kind === TARGET_VALUE_KIND.PENDING ? [key] : []
+        )
+        pendingKeysOf.set(targets, keys)
+    }
+    return keys
+}
+
 function assertPendingLineage(snapshot: HistorySnapshot, state: HistoryState) {
     for (const [localeId, locale] of snapshot.locales) {
-        for (const [key, value] of locale.targets) {
-            if (value.kind !== TARGET_VALUE_KIND.PENDING) continue
+        for (const key of pendingKeys(locale.targets)) {
             const entry = state.entries.get(entryId(localeId, key))
             if (entry?.pending?.lineageCheckpoint || (entry && entry.gapIds.size > 0)) continue
             throw new I18nHistoryStateError(
@@ -647,6 +692,173 @@ function assertPendingLineage(snapshot: HistorySnapshot, state: HistoryState) {
                 { revision: snapshot.revision, locale: localeId, key }
             )
         }
+    }
+}
+
+// Drop the state and snapshot after the last reader. A merge in progress still needs its tips.
+type ReplayedCommit = {
+    parents: number[]
+    changed: string[]
+    events: HistoryEvent[]
+    gaps: EvidenceGap[]
+    readers: number
+    snapshot?: HistorySnapshot
+    state?: HistoryState
+    error?: Error
+}
+
+type ReplayOptions = {
+    baseline: string
+    // The revision to replay, followed by the other heads of a merge in progress.
+    heads: string[]
+    localeDir: string
+    localeId: string | undefined
+    allowUnreadableHead: boolean
+    atBaseline: <T>(step: () => T) => T
+}
+
+// Replay locale changes and merges after the baseline, parents first. Each side needs its own
+// state or swapping the parents could change which translations count as accepted.
+function replayHistory(
+    git: HistoryGit,
+    cache: ReturnType<typeof createBundleCache>,
+    { baseline, heads, localeDir, localeId, allowUnreadableHead, atBaseline }: ReplayOptions
+) {
+    const listed = git.localeCommits(baseline, heads, localeDir)
+    const revisions = [baseline, ...listed.map(({ id }) => id)]
+    const positions = new Map(revisions.map((id, position) => [id, position]))
+    const tips = heads.map((head) => {
+        if (positions.has(head)) return positions.get(head)
+        // With one head, every listed commit is in its history, so the last one is the newest.
+        if (heads.length === 1) return listed.length
+        const last = git.lastLocaleCommit(baseline, head, localeDir)
+        if (last) return positions.get(last)
+        return git.isAncestor(baseline, head) ? 0 : undefined
+    })
+
+    const commits = [[], ...listed.map(({ parents }) => parents)].map(
+        (parents): ReplayedCommit => ({
+            parents: parents.flatMap((id) => positions.get(id) ?? []),
+            changed: [],
+            events: [],
+            gaps: [],
+            readers: 0,
+        })
+    )
+    for (const { parents } of commits) for (const parent of parents) commits[parent]!.readers += 1
+    for (const tip of tips) if (tip !== undefined) commits[tip]!.readers += 1
+
+    // A replay error on the first-parent line stops the whole replay.
+    const mainLine = new Set<number>()
+    for (let at = tips[0]; at !== undefined; at = commits[at]!.parents[0]) mainLine.add(at)
+
+    // A branch that split off before the baseline has no state. Its tip can still supply text.
+    const outside = new Map<string, HistorySnapshot | undefined>()
+    for (const { parents } of listed) {
+        for (const id of parents) if (!positions.has(id)) outside.set(id, undefined)
+    }
+    heads.forEach((head, index) => tips[index] === undefined && outside.set(head, undefined))
+
+    const loaded = loadSnapshots(
+        git,
+        [baseline, ...outside.keys(), ...listed.map(({ id }) => id)],
+        localeDir,
+        cache,
+        localeId
+    )
+    const first = commits[0]!
+    atBaseline(() => {
+        const result = loaded.next().value as LoadedSnapshot
+        if ('error' in result) throw result.error
+        const snapshot = assertReadableSnapshot(result.snapshot)
+        const merges = heads.length > 1 || listed.some(({ parents }) => parents.length > 1)
+        const state = applyBaseline(createHistoryState({ merges }), snapshot, baseline)
+        assertPendingLineage(snapshot, state)
+        Object.assign(first, { snapshot, state, changed: state.changed ?? [] })
+    })
+    for (const id of outside.keys()) {
+        const result = loaded.next().value as LoadedSnapshot
+        if ('snapshot' in result) outside.set(id, result.snapshot)
+    }
+
+    function side(position: number | undefined, id: string): MergeSide | undefined {
+        const commit = position === undefined ? undefined : commits[position]!
+        const snapshot = commit ? commit.snapshot : outside.get(id)
+        return snapshot && { snapshot, state: commit?.state }
+    }
+
+    for (const [index, { parents }] of listed.entries()) {
+        const commit = commits[index + 1]!
+        const parent = commits[commit.parents[0]!]!
+        const result = loaded.next().value as LoadedSnapshot
+        try {
+            if ('error' in result) throw result.error
+            const next = result.snapshot
+            commit.snapshot = next
+            if (parent.error) throw parent.error
+            if (index + 1 === tips[0] && !allowUnreadableHead) assertReadableSnapshot(next)
+            const state = parent.readers === 1 ? parent.state! : forkHistoryState(parent.state!)
+            if (state.changed) state.changed = []
+            if (parents.length === 1) {
+                applyEvidenceGaps(state, parent.snapshot!, next)
+                const events = analyzeTransition(parent.snapshot!, next, next.revision)
+                commit.events = applyEvents(state, events)
+            } else {
+                const others = parents.filter((other) => positions.get(other) !== commit.parents[0])
+                const joined = others.flatMap((other) => {
+                    const position = positions.get(other)
+                    const found = side(position, other)
+                    return found ? [{ ...found, position: found.state && position }] : []
+                })
+                commit.events = applyMerge(
+                    state,
+                    [{ snapshot: parent.snapshot!, state }, ...joined],
+                    next,
+                    changedSinceSplit(commits, [
+                        commit.parents[0],
+                        ...joined.map(({ position }) => position),
+                    ])
+                )
+            }
+            commit.gaps = next.gaps
+            commit.state = state
+            commit.changed = state.changed ?? []
+            assertPendingLineage(next, state)
+        } catch (error) {
+            if (mainLine.has(index + 1) || !isLocaleError(error)) throw error
+            commit.error = error
+            commit.state = undefined
+        }
+        for (const position of commit.parents) {
+            const read = commits[position]!
+            read.readers -= 1
+            if (read.readers === 0) read.snapshot = read.state = undefined
+        }
+        if (!mainLine.has(index + 1)) commit.events = commit.gaps = []
+    }
+
+    const line = [...mainLine].reverse().map((position) => commits[position]!)
+    const head = commits[tips[0]!]!
+    const joined = heads.flatMap((id, index) => {
+        // Git lists a shared parent only once. Do the same for heads with the same locale tip.
+        if (tips[index] !== undefined && tips.indexOf(tips[index]) < index) return []
+        const found = side(tips[index], id)
+        return found ? [{ ...found, position: found.state && tips[index] }] : []
+    })
+    const merging = joined.length > 1 && {
+        sides: joined,
+        changed: changedSinceSplit(
+            commits,
+            joined.map(({ position }) => position)
+        ),
+    }
+    return {
+        revisions,
+        snapshot: head.snapshot!,
+        state: head.state!,
+        events: line.flatMap(({ events }) => events),
+        gaps: line.flatMap(({ gaps }) => gaps),
+        ...(merging ? { merging } : {}),
     }
 }
 
@@ -658,47 +870,33 @@ export function analyzeCommittedHistory(
     const localeDir = options.localeDir ?? lexmitConfig().localeDir
     const git = options.git ?? createGitAdapter({ cwd: options.cwd })
     const { commit: baseline, origin } = resolveOptionBaseline(options, git)
-    const atBaseline = explainBaselineErrors(origin)
-    const head = assertHistoryAvailable(git, baseline, options.revision ?? 'HEAD')
+    const merging = options.revision === undefined ? git.mergeHeads() : []
+    const head = assertHistoryAvailable(git, baseline, options.revision ?? 'HEAD', merging)
 
     const counters = { bundleParses: 0 }
-    const cache = createBundleCache(counters)
-    const revisions = [baseline, ...git.firstParentRevisions(baseline, head, localeDir)]
-    const snapshots = loadSnapshots(git, revisions, localeDir, cache, options.localeId)
-    const state = createHistoryState()
-    const events: HistoryEvent[] = []
     // Historical scaffolds can quote superseded English between a source commit and bot repair.
-    let snapshot = atBaseline(() => {
-        const first = assertReadableSnapshot(snapshots.next().value!)
-        applyBaseline(state, first, baseline)
-        assertPendingLineage(first, state)
-        return first
+    const replayed = replayHistory(git, createBundleCache(counters), {
+        baseline,
+        heads: [head, ...merging],
+        localeDir,
+        localeId: options.localeId,
+        allowUnreadableHead: options.allowUnreadableHead ?? false,
+        atBaseline: explainBaselineErrors(origin),
     })
-    const gaps = [...snapshot.gaps]
-    for (const next of snapshots) {
-        if (next.revision === revisions.at(-1) && !options.allowUnreadableHead) {
-            assertReadableSnapshot(next)
-        }
-        applyEvidenceGaps(state, snapshot, next)
-        const applied = applyEvents(state, analyzeTransition(snapshot, next, next.revision))
-        assertPendingLineage(next, state)
-        for (const event of applied) events.push(event)
-        for (const gap of next.gaps) gaps.push(gap)
-        snapshot = next
-    }
 
     return {
         baseline,
         ...(origin === undefined ? {} : { baselineOrigin: origin }),
         revision: head,
-        revisions,
-        snapshot: { ...snapshot, revision: head },
-        gaps,
-        state,
-        events,
-        committedEvents: events,
+        revisions: replayed.revisions,
+        snapshot: { ...replayed.snapshot, revision: head },
+        gaps: replayed.gaps,
+        state: replayed.state,
+        events: replayed.events,
+        committedEvents: replayed.events,
+        ...(replayed.merging ? { merging: replayed.merging } : {}),
         stats: {
-            revisions: revisions.length,
+            revisions: replayed.revisions.length,
             gitCalls: git.counters?.gitCalls,
             blobLoads: git.counters?.blobLoads,
             bundleParses: counters.bundleParses,
@@ -748,7 +946,10 @@ export function workingTreeSnapshot(
         }
     }
     return assertReadableSnapshot(
-        buildSnapshot('working-tree', blobPaths, contents, cache, { checkKeys: true })
+        buildSnapshot('working-tree', blobPaths, contents, cache, {
+            checkKeys: true,
+            fromGit: false,
+        })
     )
 }
 
@@ -777,10 +978,16 @@ function reduceProspective(
     validateScaffolds: boolean
 ): HistoryAnalysis {
     if (validateScaffolds) assertSnapshotIntegrity(snapshot)
-    const transition = analyzeTransition(history.snapshot, snapshot, snapshot.revision)
-    const state = cloneHistoryState(history.state)
-    applyEvidenceGaps(state, history.snapshot, snapshot)
-    const prospectiveEvents = applyEvents(state, transition)
+    const state = forkHistoryState(history.state)
+    let prospectiveEvents: HistoryEvent[]
+    if (history.merging) {
+        const { sides, changed } = history.merging
+        prospectiveEvents = applyMerge(state, sides, snapshot, changed)
+    } else {
+        applyEvidenceGaps(state, history.snapshot, snapshot)
+        const transition = analyzeTransition(history.snapshot, snapshot, snapshot.revision)
+        prospectiveEvents = applyEvents(state, transition)
+    }
     assertPendingLineage(snapshot, state)
     const committedEvents = history.committedEvents ?? history.events
     return {

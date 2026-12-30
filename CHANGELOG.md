@@ -7,6 +7,11 @@ GitHub Release notes, so entries are written for someone upgrading.
 
 ### Changed
 
+- The baseline stays at the config commit after a merge.
+- verify fails if a merged config commit has broken locale files.
+- historyBaseline can name any commit in the branch's history.
+- serve no longer returns baseline-not-first-parent.
+- sync, review, verify and serve read both sides of an open merge.
 - Cut the unpacked npm package size from 344 KB to 180 KB.
 - Cut verify time and memory use on long translation histories.
 - Each README status marker must appear once, alone on its line.
@@ -15,9 +20,14 @@ GitHub Release notes, so entries are written for someone upgrading.
 ### Added
 
 - Added lexmit --help, -h and -v.
+- Added verify --squash to check pull requests before a squash.
+- Added a squash input to the reusable verify workflow.
 
 ### Fixed
 
+- Fixed merges accepting text for English that had since changed.
+- Fixed merges losing a Keep made on a branch.
+- Fixed accepted text depending on which side was merged first.
 - Fixed sync failing when English returns to an accepted wording.
 - Fixed verify passing locale files that sync rejects.
 - Fixed credits failing on bad values repaired in a later commit.

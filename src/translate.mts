@@ -691,6 +691,7 @@ function usageText() {
         '',
         'Automation',
         '  lexmit verify [--staged|--synchronized]  Check translation data from Git history',
+        '  lexmit verify --squash                   Check a pull request before a squash merge',
         '  lexmit presentation --check|--write      Check or write the README block and SVGs',
         '  lexmit contributors                      Refresh translator credits from GitHub',
         '  lexmit guard <base-revision>             Prove the writer changed only owned files',

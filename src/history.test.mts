@@ -135,7 +135,7 @@ test('a baseline that is not an ancestor refuses', () => {
     })
 })
 
-test('a baseline reachable only through a second parent is not authoritative', () => {
+test('a baseline reachable only through a second parent is enough', () => {
     withRepo((dir) => {
         commitLocales(dir, { en: { a: 'A' }, de: { a: 'X' } }, 'root')
         git(dir, ['checkout', '-q', '-b', 'side'])
@@ -147,11 +147,7 @@ test('a baseline reachable only through a second parent is not authoritative', (
         commit(dir, 'main work')
         git(dir, ['merge', '-q', '--no-ff', 'side', '-m', 'merge side'])
 
-        assert.throws(
-            () => analyze(dir, baseline),
-            (error: I18nHistoryUnavailableError) =>
-                error.reason === HISTORY_UNAVAILABLE.BASELINE_NOT_FIRST_PARENT
-        )
+        assert.equal(entryOf(analyze(dir, baseline), 'de', 'a').effectiveState, 'accepted')
     })
 })
 
@@ -323,21 +319,57 @@ test('history and working snapshots ignore nested locale files', () => {
     })
 })
 
-test('first parent decides history, so branch detail arrives as one merge transition', () => {
+test('a translation merged from a branch keeps the English it was accepted for', () => {
     withRepo((dir) => {
         const baseline = commitLocales(dir, { en: { a: 'A' }, de: { a: 'Ah' } }, 'baseline')
         git(dir, ['checkout', '-q', '-b', 'feature'])
         commitLocales(dir, { en: { a: 'B' }, de: { a: '? Ah' } }, 'branch: source change')
         commitLocales(dir, { en: { a: 'B' }, de: { a: 'Beh' } }, 'branch: translate')
+        const accepted = git(dir, ['rev-parse', 'HEAD'])
         git(dir, ['checkout', '-q', 'main'])
         git(dir, ['merge', '-q', '--no-ff', 'feature', '-m', 'merge feature'])
 
         const history = analyze(dir, baseline)
-        assert.equal(history.revisions.length, 2, 'baseline plus the merge commit')
-        const events = eventsFor(history, 'de', 'a')
-        assert.equal(events.length, 1)
-        assert.equal(events[0]!.kind, HISTORY_EVENT.ACCEPTED_EDIT)
+        assert.equal(history.revisions.length, 4, 'baseline, both branch commits and the merge')
         assert.equal(entryOf(history, 'de', 'a').checkpoint!.sourceText, 'B')
+        assert.equal(entryOf(history, 'de', 'a').checkpoint!.revision, accepted)
+    })
+})
+
+// main changes the English while a branch translates the old wording.
+function divergedRepo(dir: string) {
+    const baseline = commitLocales(dir, { en: { a: 'A' }, de: { a: 'X', b: '! B' } }, 'baseline')
+    git(dir, ['checkout', '-q', '-b', 'feature'])
+    commitLocales(dir, { de: { a: 'Y' } }, 'translate')
+    git(dir, ['checkout', '-q', 'main'])
+    commitLocales(dir, { en: { a: 'B' } }, 'change English')
+    return baseline
+}
+
+test('the parent order Git records does not change the result of a merge', () => {
+    withRepo((dir) => {
+        const baseline = divergedRepo(dir)
+        git(dir, ['merge', '-q', '--no-ff', 'feature', '-m', 'merge feature'])
+        git(dir, ['checkout', '-q', 'feature'])
+        git(dir, ['merge', '-q', '--no-ff', 'main~1', '-m', 'merge main'])
+        for (const revision of ['main', 'feature']) {
+            const entry = entryOf(analyze(dir, baseline, { revision }), 'de', 'a')
+            assert.equal(entry.effectiveState, 'review')
+            assert.equal(entry.lineageCheckpoint!.sourceText, 'A')
+        }
+    })
+})
+
+test('a merge in progress is read from both sides', () => {
+    withRepo((dir) => {
+        const baseline = divergedRepo(dir)
+        git(dir, ['tag', '-a', 'v1', '-m', 'v1', 'feature'])
+        git(dir, ['merge', '-q', '--no-ff', '--no-commit', 'v1'])
+        const options = { cwd: dir, baseline, localeDir: LOCALE_DIR }
+        assert.equal(entryOf(analyzeStaged(options), 'de', 'a').effectiveState, 'review')
+        assert.equal(entryOf(analyzeWorkingTree(options), 'de', 'a').effectiveState, 'review')
+        git(dir, ['commit', '-qm', 'merge'])
+        assert.equal(entryOf(analyze(dir, baseline), 'de', 'a').effectiveState, 'review')
     })
 })
 
@@ -1230,9 +1262,10 @@ test('git work scales with revisions, never with keys', () => {
         const history = analyze(dir, baseline, { git: adapter })
 
         assert.equal(history.stats.revisions, 2)
-        // Resolve head and baseline, find grafts, prove the full first-parent chain, find
-        // relevant revisions, load one tree per revision, then batch all unique blobs.
-        assert.equal(history.stats.gitCalls, 8)
+        // Check MERGE_HEAD, resolve HEAD and the baseline, then check grafts, shallow
+        // history and ancestry. One call lists commits, two load trees and one reads
+        // all distinct blobs.
+        assert.equal(history.stats.gitCalls, 10)
         assert.ok(history.events.length >= 1)
     })
 })

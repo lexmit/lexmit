@@ -16,6 +16,7 @@ import {
     I18nHistoryDataError,
     I18nHistoryUnavailableError,
     resolveHistoryBaseline,
+    summarizeHistory,
 } from './history.mts'
 import type { CliOutput } from './io.mts'
 import { runI18nStatus } from './translate.mts'
@@ -73,11 +74,11 @@ function commit(dir: string, message: string) {
     return git(dir, ['rev-parse', 'HEAD'])
 }
 
-function shallowClone(dir: string) {
+function shallowClone(dir: string, depth = 1) {
     const clone = mkdtempSync(join(tmpdir(), 'lexmit-baseline-shallow-'))
     rmSync(clone, { recursive: true, force: true })
     const url = `file:///${dir.replace(/\\/g, '/')}`
-    execFileSync('git', ['clone', '-q', '--depth=1', url, clone], { stdio: 'pipe' })
+    execFileSync('git', ['clone', '-q', `--depth=${depth}`, url, clone], { stdio: 'pipe' })
     assert.equal(git(clone, ['rev-parse', '--is-shallow-repository']), 'true')
     return clone
 }
@@ -150,17 +151,119 @@ test('a squash merge makes the squash commit the baseline', () => {
     })
 })
 
-test('a merge commit is the baseline because its first-parent diff adds the config', () => {
+test('after a merge commit the baseline is still the commit that added the config', () => {
     withRepo((dir) => {
-        adoptionBranch(dir)
+        const adopting = adoptionBranch(dir)
         git(dir, ['switch', '-q', 'main'])
         writeFileSync(join(dir, 'notes.txt'), 'unrelated')
         commit(dir, 'unrelated work on main')
         git(dir, ['merge', '-q', '--no-ff', '-m', 'Merge adopt', 'adopt'])
-        const merge = git(dir, ['rev-parse', 'HEAD'])
 
-        assert.equal(derived(dir), merge)
+        assert.equal(derived(dir), adopting)
         assert.equal(verify(dir).status, 0)
+    })
+})
+
+test('merging main into a branch from before adoption keeps the baseline of main', () => {
+    withRepo((dir) => {
+        writeLocales(dir, VALID)
+        commit(dir, 'locales before lexmit')
+        git(dir, ['switch', '-q', '-c', 'feature'])
+        writeLocales(dir, INVALID)
+        commit(dir, 'break a locale file before the baseline')
+        writeLocales(dir, VALID)
+        commit(dir, 'repair it')
+        git(dir, ['switch', '-q', 'main'])
+        writeConfig(dir)
+        const adopting = commit(dir, 'adopt')
+        writeLocales(dir, { en: { key: 'Hello there' }, de: { key: 'Hallo' } })
+        commit(dir, 'later English change')
+        git(dir, ['switch', '-q', 'feature'])
+        git(dir, ['merge', '-q', '--no-ff', '-m', 'Merge main', 'main'])
+
+        assert.equal(derived(dir), adopting)
+        const history = analyzeCommittedHistory({ cwd: dir, localeDir: LOCALE_DIR })
+        const entry = summarizeHistory(history).locales.get('de')!.entries.get('key')!
+        assert.equal(entry.effectiveState, 'review')
+    })
+})
+
+test('the baseline is the merge commit when the merge itself added the config', () => {
+    withRepo((dir) => {
+        writeLocales(dir, VALID)
+        commit(dir, 'locales')
+        git(dir, ['switch', '-q', '-c', 'side'])
+        writeFileSync(join(dir, 'notes.txt'), 'side')
+        commit(dir, 'side')
+        git(dir, ['switch', '-q', 'main'])
+        git(dir, ['merge', '-q', '--no-ff', '--no-commit', 'side'])
+        writeConfig(dir)
+        const adopting = commit(dir, 'merge and adopt')
+        writeConfig(dir, { readme: 'docs/README.md' })
+        commit(dir, 'edit the config')
+        assert.equal(derived(dir), adopting)
+    })
+})
+
+test('a shallow clone works only when nothing after the baseline is cut off', () => {
+    withRepo((dir) => {
+        writeLocales(dir, VALID)
+        commit(dir, 'before the baseline')
+        writeFileSync(join(dir, 'notes.txt'), 'baseline')
+        const baseline = commit(dir, 'baseline')
+        writeConfig(dir, { historyBaseline: baseline })
+        commit(dir, 'adopt')
+        const replayClone = (depth: number) => {
+            const clone = shallowClone(dir, depth)
+            try {
+                return analyzeCommittedHistory({ cwd: clone, localeDir: LOCALE_DIR }).baseline
+            } finally {
+                rmSync(clone, { recursive: true, force: true })
+            }
+        }
+        assert.equal(replayClone(2), baseline)
+
+        git(dir, ['switch', '-q', '-c', 'side'])
+        for (const text of ['1', '2', '3']) {
+            writeFileSync(join(dir, 'side.txt'), text)
+            commit(dir, text)
+        }
+        git(dir, ['switch', '-q', 'main'])
+        git(dir, ['merge', '-q', '--no-ff', '-m', 'merge', 'side'])
+        // The clone has the baseline but not the first commit of the side branch.
+        assert.throws(() => replayClone(3), /is incomplete/u)
+    })
+})
+
+test('historyBaseline refuses the id of an annotated tag and names its commit', () => {
+    withRepo((dir) => {
+        writeLocales(dir, VALID)
+        const baseline = commit(dir, 'baseline')
+        git(dir, ['tag', '-a', '-m', 'tag', 'v1'])
+        writeConfig(dir, { historyBaseline: git(dir, ['rev-parse', 'v1']) })
+        commit(dir, 'adopt')
+        const { status, stderr } = verify(dir)
+        assert.equal(status, 1)
+        assert.match(stderr, new RegExp(`is a tag\\. Use its commit ${baseline} instead`, 'u'))
+    })
+})
+
+test('a merge does not hide locale files that were broken when the config was added', () => {
+    withRepo((dir) => {
+        writeLocales(dir, INVALID)
+        commit(dir, 'invalid locales')
+        git(dir, ['switch', '-q', '-c', 'adopt'])
+        writeConfig(dir)
+        const adopting = commit(dir, 'adopt before the fixes')
+        writeLocales(dir, VALID)
+        commit(dir, 'fix locales')
+        git(dir, ['switch', '-q', 'main'])
+        git(dir, ['merge', '-q', '--no-ff', '-m', 'Merge adopt', 'adopt'])
+
+        assert.equal(derived(dir), adopting)
+        const result = verify(dir)
+        assert.equal(result.status, 1)
+        assert.match(result.stderr, /or set historyBaseline/u)
     })
 })
 

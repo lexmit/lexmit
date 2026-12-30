@@ -12,6 +12,7 @@ import type { LocaleBundle } from './files.mts'
 import type { HistoryAnalysis, HistoryOptions } from './history.mts'
 import type { HistorySnapshot } from './history-events.mts'
 import { normalize } from './history-events.mts'
+import { textsLeftInReview } from './history-merge.mts'
 import type { Inspection } from './inspection.mts'
 import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -128,9 +129,11 @@ export function buildReviewCandidates(
             currentSourceText: entry.sourceText!,
             currentTargetText: entry.canonicalTarget,
             pendingProvenance: entry.effectiveProvenance,
-            committedValue: committedTargets?.has(key)
-                ? formatTargetValue(committedTargets.get(key)!)
-                : undefined,
+            unrecordable: history.merging
+                ? textsLeftInReview(history.merging, history.snapshot, localeId, key)
+                : committedTargets?.has(key)
+                  ? [formatTargetValue(committedTargets.get(key)!)]
+                  : [],
             evidenceIncomplete: entry.gapIds.length > 0,
             materialized: committedTargets?.get(key)?.kind === TARGET_VALUE_KIND.PENDING,
             placeholderCompatible: placeholders.compatible,
@@ -153,8 +156,7 @@ function acceptanceRecordingInstruction(candidate: Candidate) {
 
 // review.test.mts enforces normalized edits and committed marker removal.
 function wouldRecordAcceptance(candidate: Candidate, storedValue: string) {
-    if (candidate.committedValue === undefined) return true
-    return normalize(storedValue) !== normalize(candidate.committedValue)
+    return !candidate.unrecordable.some((text) => normalize(text) === normalize(storedValue))
 }
 
 export function keepAvailability(candidate: Candidate): KeepAvailability {
@@ -218,7 +220,7 @@ function formatReviewProblem(problem: ReviewProblem, localeId: string) {
             return 'Keep is unavailable because the current target has incompatible placeholders'
         case 'no-acceptance-diff':
             return (
-                'This is canonically identical to the committed value, so Git would record no acceptance. ' +
+                'This is canonically identical to a committed value, so Git would record no acceptance. ' +
                 acceptanceInstruction(problem.remediation, localeId)
             )
     }
@@ -458,7 +460,7 @@ async function promptAction(candidate: Candidate, ask: Ask, stdout: CliOutput) {
         ? undefined
         : availability.reason === 'placeholder-mismatch'
           ? 'runtime currently uses English'
-          : 'the target is canonically identical to the committed value'
+          : 'the target is canonically identical to a committed value'
     const choices = blocked
         ? `[e] Edit, [s] Skip (Keep unavailable: ${blocked})`
         : '[e] Edit, [k] Keep, [s] Skip'
@@ -693,15 +695,22 @@ export async function runI18nReview(
     try {
         const files = [SOURCE_LOCALE, localeId].map((id) => resolve(i18nDir, `${id}.json`))
         const git = createGitAdapter({ cwd })
-        const head = () => git.resolveRevision(historyOptions.revision ?? 'HEAD')
+        const position = () => {
+            const { revision } = historyOptions
+            const merging = revision === undefined ? git.mergeHeads() : []
+            return [git.resolveRevision(revision ?? 'HEAD'), ...merging].join(' ')
+        }
+        let replayed: string | undefined
         let unchanged: ReturnType<typeof unchangedFiles>
         let history: HistoryAnalysis | undefined
-        // Committed history depends only on the commit, and replaying it takes most of the time.
+        // Replay takes most of the time. Reuse it until the revision or a merge head changes.
         const reload = () => {
-            if (history && history.revision !== head()) {
+            const current = position()
+            if (history && replayed !== current) {
                 history = undefined
                 clearDerivedBaselines()
             }
+            replayed = current
             unchanged = unchangedFiles(files)
             const options = { ...historyOptions, cwd, i18nDir, localeDir, localeId, history }
             const review = prepareI18nReview(options)
@@ -714,7 +723,9 @@ export async function runI18nReview(
             stdout,
             write: (path, bundle) =>
                 write(path, bundle, () => {
-                    if (head() !== history?.revision) throw new Error('HEAD moved before the save.')
+                    if (position() !== replayed) {
+                        throw new Error('HEAD or the merge changed before the save.')
+                    }
                     unchanged(...files)
                 }),
             reload,

@@ -13,14 +13,23 @@ import {
     analyzeAdoptingSnapshot,
     analyzeCommittedHistory,
     analyzeRepairableProspective,
+    BASELINE_ORIGIN,
+    EFFECTIVE_STATE,
+    I18nHistoryStateError,
     stagedSnapshot,
+    summarizeHistory,
     assertHistoryDecisionEvidence,
     formatHistoryBaseline,
     isLocalePath,
     workingTreeSnapshot,
 } from './history.mts'
 import { createGitAdapter } from './git.mts'
-import { planI18nSync, validateCurrentInput, validatePlannedBundles } from './sync.mts'
+import {
+    planI18nSync,
+    validateAuthoritativePlan,
+    validateCurrentInput,
+    validatePlannedBundles,
+} from './sync.mts'
 
 type EnforcementOptions = {
     cwd?: string
@@ -37,6 +46,7 @@ type AnalysisOptions = EnforcementOptions & {
 type EnforcementResult = {
     pass: boolean
     skipped: boolean
+    acceptedBySquash?: { locale: string; key: string }[]
     history?: Pick<HistoryAnalysis, 'baseline' | 'baselineOrigin'>
     operations: { locale: string; key: string; kind: string }[]
     allOperations: SyncOperation[]
@@ -306,6 +316,84 @@ export function checkStagedI18n(options: EnforcementOptions = {}) {
     )
 }
 
+// GitHub checks out a pull request as a merge into its base branch. A squash commits the same
+// files but drops the branch's history, so a key in Review after the merge can become Accepted.
+export function checkSquash(options: EnforcementOptions = {}) {
+    const result = checkI18nSemantics(options)
+    const merged = summarizeHistory(validateAuthoritativePlan(result.history, result.plan))
+    const squashed = summarizeHistory(replaySquash(result.history, options))
+    const acceptedBySquash = [...merged.locales].flatMap(([locale, { entries }]) =>
+        [...entries]
+            .filter(
+                ([key, entry]) =>
+                    entry.effectiveState === EFFECTIVE_STATE.REVIEW &&
+                    squashed.locales.get(locale)?.entries.get(key)?.effectiveState ===
+                        EFFECTIVE_STATE.ACCEPTED
+            )
+            .map(([key]) => ({ locale, key }))
+    )
+    return { ...result, pass: acceptedBySquash.length === 0, acceptedBySquash }
+}
+
+// The base branch after the squash and the next sync, which can clear a `? ` marker.
+function replaySquash(
+    { baseline, baselineOrigin, snapshot }: HistoryAnalysis,
+    options: EnforcementOptions
+) {
+    const cwd = options.cwd ?? lexmitConfig().root
+    const localeDir = options.localeDir ?? lexmitConfig().localeDir
+    const git = options.git ?? createGitAdapter({ cwd })
+    const base = git.resolveRevision('HEAD^1')
+    if (!base || !git.resolveRevision('HEAD^2')) {
+        throw new Error('--squash needs the merge commit GitHub creates for a pull request.')
+    }
+    // If the pull request adds the config, its squash commit becomes the baseline.
+    const adopting =
+        baselineOrigin === BASELINE_ORIGIN.DERIVED && git.treeBlobs(base, CONFIG_FILE).size === 0
+    if (!adopting && !git.isAncestor(baseline, base)) {
+        throw new Error(
+            'historyBaseline must name a commit on the base branch. ' +
+                'A squash drops the commits of this pull request.'
+        )
+    }
+    try {
+        const history = adopting
+            ? analyzeAdoptingSnapshot(snapshot)
+            : analyzeRepairableProspective(
+                  analyzeCommittedHistory({
+                      cwd,
+                      localeDir,
+                      baseline,
+                      git,
+                      revision: base,
+                      allowUnreadableHead: true,
+                  }),
+                  snapshot
+              )
+        const { sourceBundle } = snapshotBundles(snapshot)
+        return validateAuthoritativePlan(history, planI18nSync({ history, sourceBundle }))
+    } catch (error) {
+        const problem = `After a squash merge, verify or sync would fail on the base branch. ${errorMessage(error)}`
+        const advice =
+            error instanceof I18nHistoryStateError && error.locale
+                ? `\nReview it with lexmit review ${error.locale} and commit before you squash.`
+                : ''
+        throw new Error(problem + advice, { cause: error })
+    }
+}
+
+function formatSquashFailure(entries: { locale: string; key: string }[]) {
+    return [
+        'These translations need review, but a squash merge would accept them:',
+        ...entries.map(({ locale, key }) => `  ${locale} ${key}`),
+        '',
+        'Merge the base branch into this one, run lexmit sync and commit, then review them with:',
+        ...[...new Set(entries.map(({ locale }) => locale))].map(
+            (locale) => `  lexmit review ${locale}`
+        ),
+    ].join('\n')
+}
+
 export function formatEnforcementFailure(result: {
     operations: { locale: string; key: string; kind: string }[]
 }) {
@@ -321,7 +409,7 @@ export function formatEnforcementFailure(result: {
     return lines.join('\n')
 }
 
-const MODES = new Set(['--staged', '--synchronized'])
+const MODES = new Set(['--staged', '--synchronized', '--squash'])
 
 export function runI18nEnforcement(
     args: string[],
@@ -332,7 +420,7 @@ export function runI18nEnforcement(
     }: CliIO & EnforcementOptions = {}
 ) {
     if (args.length > 1 || (args.length === 1 && !MODES.has(args[0]!))) {
-        stderr.write('Usage: lexmit verify [--staged|--synchronized]\n')
+        stderr.write('Usage: lexmit verify [--staged|--synchronized|--squash]\n')
         return 2
     }
     const synchronized = args[0] === '--synchronized'
@@ -342,7 +430,9 @@ export function runI18nEnforcement(
             ? checkI18nSnapshot(options)
             : args[0] === '--staged'
               ? checkStagedI18n(options)
-              : checkI18nSemantics(options)
+              : args[0] === '--squash'
+                ? checkSquash(options)
+                : checkI18nSemantics(options)
         if (result.skipped) {
             stdout.write(`${label} skipped (no staged locale/source files).\n`)
             return 0
@@ -352,7 +442,10 @@ export function runI18nEnforcement(
             formatHistoryBaseline(result.history.baseline, result.history.baselineOrigin)
         if (baseline) stdout.write(`${baseline}\n`)
         if (!result.pass) {
-            stderr.write(`${formatEnforcementFailure(result)}\n`)
+            const failure = result.acceptedBySquash
+                ? formatSquashFailure(result.acceptedBySquash)
+                : formatEnforcementFailure(result)
+            stderr.write(`${failure}\n`)
             return 1
         }
         const details = [
@@ -368,8 +461,7 @@ export function runI18nEnforcement(
         }
         return 0
     } catch (error) {
-        const command = synchronized ? 'lexmit verify --synchronized' : 'lexmit verify'
-        stderr.write(`${command}: ${errorMessage(error)}\n`)
+        stderr.write(`${['lexmit verify', ...args].join(' ')}: ${errorMessage(error)}\n`)
         return 1
     }
 }

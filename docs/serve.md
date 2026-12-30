@@ -67,7 +67,7 @@ still ask Git for `HEAD` when computing snapshots. Review and Accepted replay Gi
   `{available:false,reason:"no-acceptance-diff",remediation}`. `sync-and-commit` means run
   `lexmit sync <locale>` and commit the resulting marker. `commit-explicit-marker` means add and
   commit an explicit `? ` marker. To check whether Keep is available, lexmit compares the proposed
-  text with the committed value after NFC normalization.
+  text with the committed value after NFC normalization, or with both sides during a merge.
 - **Accepted.** Each entry has `key`, one-based `position`, `source`, `target`, `placeholderTokens`,
   and `unicode`. The list includes worktree edits that replay as Accepted for the current English.
 - **Pairs.** Review and Accepted return one row per key in flattened English order. `position`
@@ -136,16 +136,17 @@ lexmit supplies a `message` for display. Use `code` for program logic.
   hashing a list snapshot or during the final check before replacing the file returns `error`. A
   file read failure during a save's earlier snapshot checks, before or after planning, returns
   `snapshot-stale`.
-- History errors use `baseline-missing`, `baseline-not-ancestor`, `baseline-not-first-parent`,
-  `history-incomplete`, `legacy-grafts`, `revision-missing`, or `config-not-committed`.
+- History errors use `baseline-missing`, `baseline-not-ancestor`, `history-incomplete`,
+  `legacy-grafts`, `revision-missing`, or `config-not-committed`.
 - `error` covers other failures, including config, filesystem, and some replay errors.
 
 ## Snapshots and writes
 
 Use the snapshot from a list or successful save for the same locale. The snapshot is an opaque
-digest of the HEAD revision ID and the bytes of the config, English, and target locale. If `HEAD`
-has no commit, its contribution is empty. The server takes the snapshot before reading list entries,
-so a change during listing can make the snapshot stale before the next save.
+digest of the HEAD revision ID, the revision IDs being merged into it, and the bytes of the config,
+English, and target locale. If `HEAD` has no commit, its contribution is empty. The server takes the
+snapshot before reading list entries, so a change during listing can make the snapshot stale before
+the next save.
 
 The server compares the supplied snapshot before planning a save and rechecks it if planning throws
 an exception. If the plan needs no write, the save returns the supplied snapshot without another

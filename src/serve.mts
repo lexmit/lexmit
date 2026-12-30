@@ -109,12 +109,13 @@ function validLocale(localeId: string) {
     return localeId
 }
 
-// HEAD, the config, English and the locale file, in that order. The locale id is checked
-// first, because it becomes part of a path.
+// Check the locale id before using it in a path. Hash HEAD and any merge heads together,
+// then the config, English and the locale file. writeChecked replaces only the last part.
 function snapshotParts(cwd: string, localeId: string) {
     validLocale(localeId)
     const { root, i18nDir } = repository(cwd)
-    const head = createGitAdapter({ cwd: root }).resolveRevision('HEAD') ?? ''
+    const git = createGitAdapter({ cwd: root })
+    const head = [git.resolveRevision('HEAD') ?? '', ...git.mergeHeads()].join(' ')
     const locales = [
         resolve(i18nDir, `${SOURCE_LOCALE}.json`),
         resolve(i18nDir, `${localeId}.json`),

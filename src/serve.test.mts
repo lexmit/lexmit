@@ -812,6 +812,21 @@ test('listing never reads a linked locale file', { skip: !rebindsBuiltins }, asy
     })
 })
 
+test('a merge that starts after listing makes the snapshot stale', async () => {
+    await withRepo({ title: 'Mods' }, {}, async (cwd) => {
+        const { snapshot } = sendInProcess(cwd, 'translate.list', { locale: 'de' }).result!
+        const head = git(cwd, ['rev-parse', 'HEAD'])
+        writeFileSync(join(cwd, '.git', 'MERGE_HEAD'), `${head}\n`)
+        const response = sendInProcess(cwd, 'translate.save', {
+            locale: 'de',
+            snapshot,
+            drafts: [{ key: 'title', text: 'Titel' }],
+        })
+        assert.equal(response.error?.code, 'snapshot-stale')
+        assert.equal(readLocale(cwd, 'de'), '{}\n')
+    })
+})
+
 test('a linked config still makes a listed snapshot stale when it changes', async () => {
     await withRepo({ title: 'Mods' }, {}, async (cwd) => {
         const config = join(cwd, 'lexmit.config.json')

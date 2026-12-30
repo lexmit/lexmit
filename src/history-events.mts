@@ -1,3 +1,4 @@
+import { LayeredMap } from './layered-map.mts'
 import { TARGET_VALUE_KIND, type TargetValue } from './runtime.mts'
 
 // Pure reconstruction: two semantic snapshots in, workflow events out, then events folded
@@ -43,6 +44,8 @@ export type HistorySnapshot = {
     source: Map<string, string>
     locales: Map<string, { targets: Map<string, TargetValue> }>
     gaps: EvidenceGap[]
+    // Matching Git blob ids let replay skip comparing the keys in an unchanged file.
+    blobs?: Map<string, string>
     // Only working-tree and index snapshots keep bundles. Flat maps lose nesting and key order.
     // verify --synchronized compares the parsed bundles with the plan built from English.
     bundles?: Map<string, unknown>
@@ -54,7 +57,7 @@ export type Checkpoint = {
     rawTargetText: string
     revision: string
 }
-type PendingProvenance = (typeof PENDING_PROVENANCE)[keyof typeof PENDING_PROVENANCE]
+export type PendingProvenance = (typeof PENDING_PROVENANCE)[keyof typeof PENDING_PROVENANCE]
 type Pending = {
     provenance: PendingProvenance
     revision: string
@@ -70,10 +73,15 @@ export type HistoryEntry = {
     pending: Pending | null
     acceptedPairs: Map<string, Checkpoint>
     gapIds: Set<string>
+    // Only the state holding this owner may change the entry. Others copy it first.
+    owner: object
 }
 export type HistoryState = {
-    entries: Map<string, HistoryEntry>
-    byKey: Map<string, HistoryEntry[]>
+    entries: LayeredMap<HistoryEntry>
+    locales: Set<string>
+    owner: object
+    // Ids of entries written in this commit. Only histories with merges need them.
+    changed: string[] | undefined
 }
 type SourceEvent = {
     kind: 'source-added' | 'source-changed' | 'source-removed'
@@ -133,7 +141,7 @@ export function entryId(locale: string, key: string) {
     return `${locale}${KEY_SEPARATOR}${key}`
 }
 
-const ACCEPTING_EVENTS = new Set<HistoryEvent['kind']>([
+export const ACCEPTING_EVENTS = new Set<HistoryEvent['kind']>([
     HISTORY_EVENT.FIRST_TRANSLATION,
     HISTORY_EVENT.ACCEPTED_EDIT,
     HISTORY_EVENT.KEEP,
@@ -164,7 +172,7 @@ function canonicalTargetText(value: TargetValue | undefined) {
     return undefined
 }
 
-function sameText(left: string | undefined, right: string | undefined) {
+export function sameText(left: string | undefined, right: string | undefined) {
     if (left === undefined || right === undefined) return false
     return left === right || normalize(left) === normalize(right)
 }
@@ -174,7 +182,7 @@ function localeKeys(snapshot: HistorySnapshot, localeId: string) {
     return locale ? locale.targets.keys() : [].values()
 }
 
-function targetAt(snapshot: HistorySnapshot, localeId: string, key: string): TargetValue {
+export function targetAt(snapshot: HistorySnapshot, localeId: string, key: string): TargetValue {
     const locale = snapshot.locales.get(localeId)
     if (!locale) return { kind: TARGET_VALUE_KIND.ABSENT }
     return locale.targets.get(key) ?? { kind: TARGET_VALUE_KIND.ABSENT }
@@ -249,11 +257,12 @@ function sourceEvents(
     const events: SourceEvent[] = []
     if (
         previous.gaps.some((gap) => gap.locale === 'en') ||
-        next.gaps.some((gap) => gap.locale === 'en')
+        next.gaps.some((gap) => gap.locale === 'en') ||
+        sameFile(previous, next, 'en')
     )
         return events
     const keys = new Set([...previous.source.keys(), ...next.source.keys()])
-    for (const key of [...keys].sort()) {
+    for (const key of keys) {
         const before = previous.source.get(key)
         const after = next.source.get(key)
         if (before === undefined && after === undefined) continue
@@ -274,7 +283,16 @@ function sourceEvents(
             sourceText: after,
         })
     }
-    return events
+    return events.sort(byKeyOrder)
+}
+
+function byKeyOrder(left: { key: string }, right: { key: string }) {
+    return left.key < right.key ? -1 : left.key > right.key ? 1 : 0
+}
+
+function sameFile(previous: HistorySnapshot, next: HistorySnapshot, localeId: string) {
+    const blob = previous.blobs?.get(localeId)
+    return blob !== undefined && blob === next.blobs?.get(localeId)
 }
 
 function targetEvent(
@@ -284,11 +302,6 @@ function targetEvent(
     key: string,
     revision: string
 ): TargetEvent | undefined {
-    if (
-        next.gaps.some((gap) => gap.locale === 'en' || gap.locale === localeId) ||
-        previous.gaps.some((gap) => gap.locale === localeId)
-    )
-        return undefined
     const before = targetAt(previous, localeId, key)
     const after = targetAt(next, localeId, key)
     const previousSource = previous.source.get(key)
@@ -340,38 +353,54 @@ export function analyzeTransition(
     const events: HistoryEvent[] = sourceEvents(previous, next, revision)
     const locales = new Set([...previous.locales.keys(), ...next.locales.keys()])
     for (const localeId of [...locales].sort()) {
-        // Replay reuses the target map for unchanged files.
-        if (previous.locales.get(localeId)?.targets === next.locales.get(localeId)?.targets)
-            continue
+        if (sameFile(previous, next, localeId)) continue
+        if (previous.gaps.some((gap) => gap.locale === localeId)) continue
+        if (next.gaps.some((gap) => gap.locale === 'en' || gap.locale === localeId)) continue
         const keys = new Set([...localeKeys(previous, localeId), ...localeKeys(next, localeId)])
-        for (const key of [...keys].sort()) {
+        const found: TargetEvent[] = []
+        for (const key of keys) {
             const event = targetEvent(previous, next, localeId, key, revision)
-            if (event) events.push(event)
+            if (event) found.push(event)
         }
+        for (const event of found.sort(byKeyOrder)) events.push(event)
     }
     return events
 }
 
-export function createHistoryState(): HistoryState {
-    return { entries: new Map(), byKey: new Map() }
+export function createHistoryState({ merges = false } = {}): HistoryState {
+    return {
+        entries: new LayeredMap(),
+        locales: new Set(),
+        owner: {},
+        changed: merges ? [] : undefined,
+    }
 }
 
-// A source change invalidates every locale's acceptance of that key at once, so the reducer
-// needs the entries for a key without scanning the whole table on each source event.
-function indexEntry(state: HistoryState, entry: HistoryEntry) {
-    let siblings = state.byKey.get(entry.key)
-    if (!siblings) {
-        siblings = []
-        state.byKey.set(entry.key, siblings)
+// Both states need new owners so neither can change an entry the other still reads.
+export function forkHistoryState(state: HistoryState): HistoryState {
+    state.owner = {}
+    return {
+        entries: state.entries.fork(),
+        locales: new Set(state.locales),
+        owner: {},
+        changed: state.changed ? [] : undefined,
     }
-    siblings.push(entry)
+}
+
+export function putEntry(state: HistoryState, entry: HistoryEntry) {
+    const id = entryId(entry.locale, entry.key)
+    entry.owner = state.owner
+    state.entries.set(id, entry)
+    state.locales.add(entry.locale)
+    state.changed?.push(id)
+    return entry
 }
 
 function entryFor(state: HistoryState, localeId: string, key: string): HistoryEntry {
     const id = entryId(localeId, key)
-    let entry = state.entries.get(id)
+    const entry = state.entries.get(id)
     if (!entry) {
-        entry = {
+        return putEntry(state, {
             locale: localeId,
             key,
             checkpoint: null,
@@ -379,29 +408,32 @@ function entryFor(state: HistoryState, localeId: string, key: string): HistoryEn
             pending: null,
             acceptedPairs: new Map(),
             gapIds: new Set(),
-        }
-        state.entries.set(id, entry)
-        indexEntry(state, entry)
+            owner: state.owner,
+        })
     }
-    return entry
+    if (entry.owner === state.owner) {
+        state.changed?.push(id)
+        return entry
+    }
+    return putEntry(state, {
+        ...entry,
+        acceptedPairs: new Map(entry.acceptedPairs),
+        gapIds: new Set(entry.gapIds),
+    })
 }
 
-export function cloneHistoryState(state: HistoryState) {
-    const copy = createHistoryState()
-    for (const [id, entry] of state.entries) {
-        const clone = {
-            locale: entry.locale,
-            key: entry.key,
-            checkpoint: entry.checkpoint,
-            lastProvenCheckpoint: entry.lastProvenCheckpoint,
-            gapIds: new Set(entry.gapIds),
-            pending: entry.pending,
-            acceptedPairs: new Map(entry.acceptedPairs),
-        }
-        copy.entries.set(id, clone)
-        indexEntry(copy, clone)
+export function checkpointOf(
+    sourceText: string | undefined,
+    targetText: string,
+    revision: string
+): Checkpoint {
+    return {
+        sourceText: normalize(sourceText),
+        targetText: normalize(targetText),
+        rawSourceText: sourceText,
+        rawTargetText: targetText,
+        revision,
     }
-    return copy
 }
 
 // A withdrawal clears the active checkpoint but never the pair index: a later source return
@@ -410,13 +442,7 @@ function recordAcceptance(
     entry: HistoryEntry,
     event: { sourceText: string | undefined; targetText: string; revision: string }
 ) {
-    const checkpoint = {
-        sourceText: normalize(event.sourceText),
-        targetText: normalize(event.targetText),
-        rawSourceText: event.sourceText,
-        rawTargetText: event.targetText,
-        revision: event.revision,
-    }
+    const checkpoint = checkpointOf(event.sourceText, event.targetText, event.revision)
     entry.checkpoint = checkpoint
     entry.lastProvenCheckpoint = checkpoint
     entry.gapIds.clear()
@@ -453,24 +479,29 @@ function recordPending(
 // is what lets a later mechanical marker be recognized as materializing this debt instead of
 // being mistaken for somebody asking for review.
 function recordSourceTriggeredDebt(state: HistoryState, event: SourceEvent) {
-    for (const entry of state.byKey.get(event.key) ?? []) {
-        if (!entry.checkpoint) continue
-        if (sameText(entry.checkpoint.sourceText, event.sourceText)) continue
+    for (const localeId of state.locales) {
+        const id = entryId(localeId, event.key)
+        const known = state.entries.get(id)
+        // A merge has to look at this key again even if its entry stays the same.
+        if (known) state.changed?.push(id)
+        if (event.kind === HISTORY_EVENT.SOURCE_REMOVED || !known?.checkpoint) continue
+        if (sameText(known.checkpoint.sourceText, event.sourceText)) continue
         // A Keep for newer English doesn't undo this text's acceptance for the older wording.
         const returned =
-            entry.gapIds.size === 0 &&
-            acceptedPairCheckpoint(entry, event.sourceText, entry.checkpoint.targetText)
+            known.gapIds.size === 0 &&
+            acceptedPairCheckpoint(known, event.sourceText, known.checkpoint.targetText)
         if (returned) {
-            entry.checkpoint = returned
+            entryFor(state, localeId, event.key).checkpoint = returned
             continue
         }
-        if (entry.pending) continue
+        // Restored English that matches nothing accepted adds no debt of its own.
+        if (known.pending || event.kind === HISTORY_EVENT.SOURCE_ADDED) continue
         recordPending(
-            entry,
+            entryFor(state, localeId, event.key),
             {
                 revision: event.revision,
                 sourceText: event.sourceText,
-                targetText: entry.checkpoint.targetText,
+                targetText: known.checkpoint.targetText,
             },
             PENDING_PROVENANCE.SOURCE_CHANGE
         )
@@ -496,9 +527,7 @@ export function applyEvents(state: HistoryState, events: HistoryEvent[]): Histor
     const applied: HistoryEvent[] = []
     for (const originalEvent of events) {
         if (originalEvent.locale === undefined) {
-            if (originalEvent.kind === HISTORY_EVENT.SOURCE_CHANGED) {
-                recordSourceTriggeredDebt(state, originalEvent)
-            }
+            recordSourceTriggeredDebt(state, originalEvent)
             applied.push(originalEvent)
             continue
         }
@@ -540,7 +569,17 @@ export function applyEvents(state: HistoryState, events: HistoryEvent[]): Histor
         }
         if (PENDING_EVENTS.has(event.kind)) {
             if (event.kind === HISTORY_EVENT.SOURCE_TRIGGERED_PENDING) {
-                recordPending(entry, event, PENDING_PROVENANCE.SOURCE_CHANGE)
+                // A merge can drop the marker of a request nobody has answered.
+                const requested =
+                    !event.canonicalChanged &&
+                    entry.pending?.provenance === PENDING_PROVENANCE.EXPLICIT_REQUEST
+                recordPending(
+                    entry,
+                    event,
+                    requested
+                        ? PENDING_PROVENANCE.EXPLICIT_REQUEST
+                        : PENDING_PROVENANCE.SOURCE_CHANGE
+                )
             } else if (event.kind === HISTORY_EVENT.EXPLICIT_REVIEW_REQUESTED) {
                 recordPending(entry, event, PENDING_PROVENANCE.EXPLICIT_REQUEST)
             } else {
@@ -609,14 +648,14 @@ export function applyEvidenceGaps(
     previous: HistorySnapshot,
     next: HistorySnapshot
 ) {
-    for (const gap of [...previous.gaps, ...next.gaps]) {
+    const gaps = [...previous.gaps, ...next.gaps]
+    if (gaps.length === 0) return
+    const known = new Map([...state.locales].map((localeId) => [localeId, [] as string[]]))
+    for (const entry of state.entries.values()) known.get(entry.locale)!.push(entry.key)
+    for (const gap of gaps) {
         const localeIds =
             gap.locale === 'en'
-                ? new Set([
-                      ...previous.locales.keys(),
-                      ...next.locales.keys(),
-                      ...[...state.entries.values()].map((entry) => entry.locale),
-                  ])
+                ? new Set([...previous.locales.keys(), ...next.locales.keys(), ...known.keys()])
                 : new Set([gap.locale])
         for (const localeId of localeIds) {
             const keys = new Set([
@@ -624,9 +663,7 @@ export function applyEvidenceGaps(
                 ...next.source.keys(),
                 ...localeKeys(previous, localeId),
                 ...localeKeys(next, localeId),
-                ...[...state.entries.values()]
-                    .filter((entry) => entry.locale === localeId)
-                    .map((entry) => entry.key),
+                ...(known.get(localeId) ?? []),
             ])
             for (const key of keys) {
                 const entry = entryFor(state, localeId, key)

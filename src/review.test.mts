@@ -326,7 +326,7 @@ test('Keep is blocked by a placeholder mismatch first, then by sync-and-commit o
         { en: { value: 'A {name}' }, de: { value: 'X {name}' } },
         { en: { value: 'B {name}' }, de: { value: '? X {name}' } },
     ])
-    const unrecordable = { ...candidate, committedValue: candidate.currentTargetText }
+    const unrecordable = { ...candidate, unrecordable: [candidate.currentTargetText] }
 
     assert.deepEqual(keepAvailability(candidate), { available: true })
     assert.deepEqual(keepAvailability(unrecordable), {
@@ -720,10 +720,10 @@ Current target:
 
 Placeholder status: compatible
 
-[e] Edit, [s] Skip (Keep unavailable: the target is canonically identical to the committed value)
-> Keep is unavailable because the target is canonically identical to the committed value. Run lexmit sync de and commit the review marker first.
+[e] Edit, [s] Skip (Keep unavailable: the target is canonically identical to a committed value)
+> Keep is unavailable because the target is canonically identical to a committed value. Run lexmit sync de and commit the review marker first.
 
-[e] Edit, [s] Skip (Keep unavailable: the target is canonically identical to the committed value)
+[e] Edit, [s] Skip (Keep unavailable: the target is canonically identical to a committed value)
 >\x20
 Skipped
 
@@ -845,10 +845,10 @@ Current target:
 
 Placeholder status: compatible
 
-[e] Edit, [s] Skip (Keep unavailable: the target is canonically identical to the committed value)
-> Keep is unavailable because the target is canonically identical to the committed value. First commit an explicit review marker for this key, then review it again.
+[e] Edit, [s] Skip (Keep unavailable: the target is canonically identical to a committed value)
+> Keep is unavailable because the target is canonically identical to a committed value. First commit an explicit review marker for this key, then review it again.
 
-[e] Edit, [s] Skip (Keep unavailable: the target is canonically identical to the committed value)
+[e] Edit, [s] Skip (Keep unavailable: the target is canonically identical to a committed value)
 >\x20
 Skipped
 
@@ -896,6 +896,12 @@ test('input ending mid-review stops with saved decisions instead of hanging', as
 })
 
 type Change = (directory: string) => void
+
+// Simulate a merge that leaves the working files alone.
+function startMerge(directory: string) {
+    const head = git(directory, ['rev-parse', 'HEAD~1'])
+    writeFileSync(join(directory, '.git', 'MERGE_HEAD'), `${head}\n`)
+}
 
 // Three keys wait for review. A step can change the repository while its prompt is open.
 async function reviewWhile(steps: [answer: string, change?: Change][], extra = {}) {
@@ -986,6 +992,28 @@ for (const [name, change] of [
     })
 }
 
+test('review reads both sides once a merge starts while a prompt is open', async () => {
+    const result = await reviewWhile([
+        [
+            's',
+            (directory) => {
+                // This side still has the old translation of b unmarked under the new English.
+                git(directory, ['switch', '-q', '-c', 'other', 'HEAD~1'])
+                commitLocales(directory, { en: { a: 'A2', b: 'B2', c: 'C2' } }, 'other')
+                const other = git(directory, ['rev-parse', 'HEAD'])
+                git(directory, ['switch', '-q', '-'])
+                writeFileSync(join(directory, '.git', 'MERGE_HEAD'), `${other}\n`)
+            },
+        ],
+        ['s'],
+        ['s'],
+    ])
+    assert.equal(result.stderr, '')
+    const [before, after] = result.stdout.split('[2/3] b')
+    assert.doesNotMatch(before!, /Keep unavailable/u)
+    assert.match(after!, /Keep unavailable/u)
+})
+
 test('review shows current text and passes over entries settled meanwhile', async () => {
     const result = await reviewWhile([
         [
@@ -1021,7 +1049,12 @@ for (const [name, change, message] of [
     [
         'HEAD moves',
         (directory) => git(directory, ['commit', '-q', '--allow-empty', '-m', 'elsewhere']),
-        /HEAD moved before the save\./,
+        /HEAD or the merge changed before the save\./,
+    ],
+    [
+        'a merge starts',
+        (directory) => startMerge(directory),
+        /HEAD or the merge changed before the save\./,
     ],
 ] satisfies [string, Change, RegExp][]) {
     test(`review does not replace the locale if ${name} before the rename`, async (t) => {

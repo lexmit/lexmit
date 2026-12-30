@@ -119,10 +119,10 @@ and uses forward slashes.
 `readme` and `statusAssetDir` are set together, because the table shows the images. Without them
 there is no status table, and the bot writes only the review markers and translator credits.
 
-History replay starts at a baseline commit, where each valid, unmarked translation counts as
-Accepted. Without `historyBaseline`, lexmit finds the most recent commit on the branch's
-first-parent history that added `lexmit.config.json`. That works after a squash merge, a merge
-commit or a rebase merge. If you set `historyBaseline`, use a commit on that first-parent history.
+History replay starts at a baseline commit. Each valid, unmarked translation there counts as
+Accepted. Without `historyBaseline`, that's the most recent commit that added `lexmit.config.json`.
+If a merge brought the config in, lexmit looks for that commit on the branch that already had it.
+If you set `historyBaseline`, use the full ID of any commit in the branch's history.
 `lexmit verify` and `lexmit status` print the baseline when they can resolve it.
 
 To adopt lexmit, fix any locale errors before or in the commit that adds the config. That commit
@@ -164,6 +164,7 @@ that no longer corresponds to a locale. Other files in `legend` are left alone.
 | `lexmit sync [locale]`        | Reconcile markers and structure of one or all languages |
 | `lexmit verify`               | Check translation data against Git history, for CI      |
 | `lexmit verify --staged`      | The same check for staged files, for a pre-commit hook  |
+| `lexmit verify --squash`      | The same check for a pull request you will squash       |
 | `lexmit presentation --check` | Check that the README table and images are current      |
 | `lexmit presentation --write` | Write the README table and images                       |
 | `lexmit serve --stdio`        | JSON interface on stdin/stdout for translator apps      |
@@ -238,6 +239,16 @@ Both return the tag unchanged when the platform has no name for it.
 On GitHub, `lexmit init --github <branch>` writes a workflow that calls the reusable `verify.yml`
 on every pull request. It checks the pull request with the lexmit version pinned in your
 `package.json`, with full history and read-only access.
+
+If you squash pull requests, pass `squash: true` to `verify.yml`. The check then also fails when a
+squash would accept a translation that still needs review. The `verify.yml` tag in `uses:` and the
+version pinned in `package.json` must both be newer than 0.5.0. The check doesn't run again when the
+base branch moves, so update the pull request's branch before you merge.
+
+```yaml
+with:
+    squash: true
+```
 
 In other CI, use these steps. Fetch full history so lexmit can find the baseline and replay
 changes from it.
