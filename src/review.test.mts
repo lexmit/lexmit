@@ -720,10 +720,10 @@ Current target:
 
 Placeholder status: compatible
 
-[e] Edit, [s] Skip (Keep unavailable: the target is canonically identical to the committed value)
-> Keep is unavailable because the target is canonically identical to the committed value. Run lexmit sync de and commit the review marker first.
+[e] Edit, [s] Skip (Keep unavailable: the target is canonically identical to a committed value)
+> Keep is unavailable because the target is canonically identical to a committed value. Run lexmit sync de and commit the review marker first.
 
-[e] Edit, [s] Skip (Keep unavailable: the target is canonically identical to the committed value)
+[e] Edit, [s] Skip (Keep unavailable: the target is canonically identical to a committed value)
 >\x20
 Skipped
 
@@ -845,10 +845,10 @@ Current target:
 
 Placeholder status: compatible
 
-[e] Edit, [s] Skip (Keep unavailable: the target is canonically identical to the committed value)
-> Keep is unavailable because the target is canonically identical to the committed value. First commit an explicit review marker for this key, then review it again.
+[e] Edit, [s] Skip (Keep unavailable: the target is canonically identical to a committed value)
+> Keep is unavailable because the target is canonically identical to a committed value. First commit an explicit review marker for this key, then review it again.
 
-[e] Edit, [s] Skip (Keep unavailable: the target is canonically identical to the committed value)
+[e] Edit, [s] Skip (Keep unavailable: the target is canonically identical to a committed value)
 >\x20
 Skipped
 

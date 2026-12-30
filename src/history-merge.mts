@@ -27,23 +27,17 @@ import {
 // Only the files at its tip count.
 export type MergeSide = { snapshot: HistorySnapshot; state: HistoryState | undefined }
 
-export type Divergence = {
-    // Ids of the entries written since the sides split.
-    changed: Set<string>
-    contains: (side: number, revision: string) => boolean
-}
-
-// HEAD comes first in a merge in progress.
-export type Merging = { sides: MergeSide[]; divergence: Divergence }
+// HEAD comes first in a merge in progress. changed holds the ids of the entries written since
+// the sides split.
+export type Merging = { sides: MergeSide[]; changed: Set<string> }
 
 type SideEntry = {
-    index: number
     value: TargetValue
     sourceText: string | undefined
     entry: HistoryEntry | undefined
     revision: string
 }
-type Merged = Pick<HistoryEntry, 'locale' | 'key'> & {
+type Merged = {
     value: TargetValue
     sourceText: string | undefined
     revision: string
@@ -57,12 +51,12 @@ const PROVENANCE_RANK: PendingProvenance[] = [
     PENDING_PROVENANCE.SOURCE_CHANGE,
 ]
 
-// Parents precede their children in commits. Both parents and sides are indexes into commits.
-export function findDivergence(
+// Ids of the entries written since the sides split. Parents precede their children in commits.
+// Both parents and sides are indexes into commits.
+export function changedSinceSplit(
     commits: readonly { parents: readonly number[]; changed: readonly string[] }[],
-    positions: ReadonlyMap<string, number>,
     sides: readonly (number | undefined)[]
-): Divergence {
+): Set<string> {
     const bits = sides.map((_, index) => 1n << BigInt(index))
     const everyone = sides.reduce<bigint>(
         (all, side, index) => (side === undefined ? all : all | bits[index]!),
@@ -91,13 +85,7 @@ export function findDivergence(
         }
         for (const parent of commit.parents) reach(parent, by)
     }
-    return {
-        changed,
-        contains(side, revision) {
-            const by = reachedBy.get(positions.get(revision) ?? -1)
-            return by === undefined || (by & bits[side]!) !== 0n
-        },
-    }
+    return changed
 }
 
 function smallest<T>(items: T[], rank: (item: T) => string): T | undefined {
@@ -106,36 +94,21 @@ function smallest<T>(items: T[], rank: (item: T) => string): T | undefined {
     return best
 }
 
-// A review request withdraws only the acceptances in that side's history. If none remain,
-// the pair counts as never accepted.
-function poolEvidence(sides: SideEntry[], contains: Divergence['contains']) {
-    const acceptedPairs = new Map<string, Checkpoint>()
-    const standing = new Map<string, string[]>()
-    const known = sides.filter((side) => side.entry !== undefined)
-    // A side with a gap can withdraw an acceptance, but not vouch for one.
-    const proven = known.filter((side) => side.entry!.gapIds.size === 0)
-    for (const { entry } of proven) {
-        for (const [pair, revisions] of entry!.standing ?? []) {
-            const kept = new Set(standing.get(pair))
-            for (const revision of revisions) {
-                const withdrawn = known.some(
-                    (side) =>
-                        contains(side.index, revision) &&
-                        !side.entry!.standing?.get(pair)?.includes(revision)
-                )
-                if (!withdrawn) kept.add(revision)
-            }
-            if (kept.size > 0) standing.set(pair, [...kept])
-        }
-    }
-    for (const { entry } of proven) {
+function isProven({ entry }: SideEntry) {
+    return entry !== undefined && entry.gapIds.size === 0
+}
+
+// Every pair accepted on any side. Like a history without merges, a merge never forgets one.
+// A side with a gap can't vouch for its pairs.
+function poolAcceptedPairs(sides: SideEntry[]) {
+    const pairs = new Map<string, Checkpoint>()
+    for (const { entry } of sides.filter(isProven)) {
         for (const [pair, checkpoint] of entry!.acceptedPairs) {
-            const other = acceptedPairs.get(pair)
-            if (!standing.has(pair) || (other && other.revision <= checkpoint.revision)) continue
-            acceptedPairs.set(pair, checkpoint)
+            const other = pairs.get(pair)
+            if (!other || checkpoint.revision < other.revision) pairs.set(pair, checkpoint)
         }
     }
-    return { acceptedPairs, standing }
+    return pairs
 }
 
 function sourceChange(merged: Merged, targetText: string, checkpoint: Checkpoint | null) {
@@ -174,7 +147,7 @@ function unreplayedDecision(merged: Merged, sides: SideEntry[], text: string) {
 function mergeDecision(
     merged: Merged,
     sides: SideEntry[],
-    standing: ReadonlyMap<string, string[]>
+    acceptedPairs: ReadonlyMap<string, Checkpoint>
 ): Decision | undefined {
     const { value, sourceText } = merged
     if (value.kind !== TARGET_VALUE_KIND.ACCEPTED && value.kind !== TARGET_VALUE_KIND.PENDING) {
@@ -185,53 +158,72 @@ function mergeDecision(
         side.value.kind === kind &&
         'targetText' in side.value &&
         sameText(side.value.targetText, text)
-    const proven = sides.filter((side) => side.entry && side.entry.gapIds.size === 0)
+    const proven = sides.filter(isProven)
     const unmarked = proven.filter(holds(TARGET_VALUE_KIND.ACCEPTED))
-    // Break ties the same way whichever side comes first.
-    const steady = (candidates: SideEntry[]) =>
-        smallest(candidates, (side) => lineageOf(side.entry!)?.revision ?? '')?.entry
-    const accepts = ({ entry }: SideEntry) =>
-        sameText(entry!.checkpoint?.sourceText, sourceText) &&
-        sameText(entry!.checkpoint?.targetText, text)
-
-    if (value.kind === TARGET_VALUE_KIND.ACCEPTED) {
-        const acceptedAt = smallest(standing.get(pairKey(sourceText, text)) ?? [], (id) => id)
-        const accepted = steady(unmarked.filter(accepts))
-        if (acceptedAt !== undefined || accepted) {
-            const checkpoint = accepted?.checkpoint ?? checkpointOf(sourceText, text, acceptedAt!)
-            return acceptedAt === undefined
-                ? { checkpoint, pending: null, accepts: true }
-                : { checkpoint, pending: null }
-        }
-        const holder = steady(unmarked)
-        if (holder) {
-            const { checkpoint } = holder
-            const pending = holder.pending ?? sourceChange(merged, text, checkpoint)
-            return { checkpoint, pending }
-        }
-        return unreplayedDecision(merged, sides, text)
-    }
-
     const marked = proven.filter(
         (side) => holds(TARGET_VALUE_KIND.PENDING)(side) && side.entry!.pending
     )
-    for (const provenance of PROVENANCE_RANK) {
-        const entry = steady(
-            marked.filter((side) => side.entry!.pending!.provenance === provenance)
+    // Break ties the same way whichever side comes first.
+    const steady = (candidates: SideEntry[]) =>
+        smallest(
+            candidates,
+            ({ entry }) =>
+                `${lineageOf(entry!)?.revision} ${entry!.pending?.revision} ${entry!.checkpoint?.revision}`
+        )?.entry
+    const markedFor = (provenance: PendingProvenance) =>
+        steady(marked.filter((side) => side.entry!.pending!.provenance === provenance))
+    const isRequest = ({ entry }: SideEntry) =>
+        entry!.pending?.provenance === PENDING_PROVENANCE.EXPLICIT_REQUEST
+    const holder = steady(unmarked.filter(isRequest)) ?? steady(unmarked)
+    const current = steady(
+        unmarked.filter(
+            (side) =>
+                sameText(side.sourceText, sourceText) &&
+                sameText(side.entry!.checkpoint?.sourceText, sourceText) &&
+                sameText(side.entry!.checkpoint?.targetText, text)
         )
+    )
+    const accepted = current?.checkpoint ?? acceptedPairs.get(pairKey(sourceText, text))
+    // An earlier merge can drop the marker of a request nobody has answered.
+    const request = steady([...marked, ...unmarked].filter(isRequest))
+
+    if (value.kind === TARGET_VALUE_KIND.ACCEPTED) {
+        if (current) return { checkpoint: current.checkpoint, pending: null }
+        // No side has this text unmarked, so the merge itself removed the marker, as a Keep does.
+        if (marked.length > 0 && !sides.some(holds(TARGET_VALUE_KIND.ACCEPTED))) {
+            const checkpoint = accepted ?? checkpointOf(sourceText, text, merged.revision)
+            return { checkpoint, pending: null, accepts: true }
+        }
+        // English returning to accepted wording ends a Review, but not one somebody asked for.
+        if (accepted && !request) return { checkpoint: accepted, pending: null }
+        // The request wins over an earlier acceptance of this pair. Keep only what a side has
+        // accepted for its own English, or an older checkpoint could hide the request.
+        if (accepted && request) {
+            const kept = steady(
+                unmarked.filter((side) =>
+                    sameText(side.entry!.checkpoint?.sourceText, side.sourceText)
+                )
+            )
+            return { checkpoint: kept?.checkpoint ?? null, pending: request.pending }
+        }
+        if (!holder) return unreplayedDecision(merged, sides, text)
+        const { checkpoint } = holder
+        return { checkpoint, pending: holder.pending ?? sourceChange(merged, text, checkpoint) }
+    }
+
+    if (request) return { checkpoint: request.checkpoint, pending: request.pending }
+    for (const provenance of PROVENANCE_RANK) {
+        const entry = markedFor(provenance)
         if (entry) return { checkpoint: entry.checkpoint, pending: entry.pending }
     }
     // Adding a marker to text accepted for this English asks for another review.
-    const accepted = steady(unmarked.filter(accepts))
-    if (accepted) {
-        const { checkpoint } = accepted
+    if (holder && accepted) {
         const pending = {
-            ...sourceChange(merged, text, checkpoint),
+            ...sourceChange(merged, text, accepted),
             provenance: PENDING_PROVENANCE.EXPLICIT_REQUEST,
         }
-        return { checkpoint, pending }
+        return { checkpoint: accepted, pending }
     }
-    const holder = steady(unmarked)
     if (holder) {
         const { checkpoint } = holder
         return { checkpoint, pending: holder.pending ?? sourceChange(merged, text, checkpoint) }
@@ -242,7 +234,10 @@ function mergeDecision(
     // one side to show which translation it replaces.
     const donor = steady(proven.filter((side) => lineageOf(side.entry!)))
     if (!donor) return undefined
-    const provenances = proven.map((side) => side.entry!.pending?.provenance)
+    // A side without a marker only owes one for the text this replaces.
+    const provenances = proven
+        .filter(({ value: { kind } }) => kind === TARGET_VALUE_KIND.PENDING)
+        .map((side) => side.entry!.pending?.provenance)
     const pending = {
         ...sourceChange(merged, text, lineageOf(donor)),
         provenance:
@@ -253,34 +248,37 @@ function mergeDecision(
 }
 
 function sideEntries(sides: readonly MergeSide[], locale: string, key: string): SideEntry[] {
-    return sides.map(({ snapshot, state }, index) => ({
-        index,
-        value: targetAt(snapshot, locale, key),
-        sourceText: snapshot.source.get(key),
-        entry: state?.entries.get(entryId(locale, key)),
-        revision: snapshot.revision,
-    }))
+    return sides.map(({ snapshot, state }) => {
+        const value = targetAt(snapshot, locale, key)
+        const sourceText = snapshot.source.get(key)
+        let entry = state?.entries.get(entryId(locale, key))
+        // English may have changed and returned since, leaving a Review that no longer applies.
+        if (
+            entry?.pending &&
+            value.kind === TARGET_VALUE_KIND.ACCEPTED &&
+            sameText(entry.checkpoint?.sourceText, sourceText)
+        ) {
+            entry = { ...entry, pending: null }
+        }
+        return { value, sourceText, entry, revision: snapshot.revision }
+    })
 }
 
 // Removing the marker from any of these texts would still leave it in Review. The merge
 // can take the unmarked text from a side that has it for different English.
 export function textsLeftInReview(
-    { sides, divergence }: Merging,
+    { sides }: Merging,
     next: HistorySnapshot,
     locale: string,
     key: string
 ): string[] {
     const known = sideEntries(sides, locale, key)
-    const { standing } = poolEvidence(known, divergence.contains)
+    const acceptedPairs = poolAcceptedPairs(known)
     const { revision } = next
     const sourceText = next.source.get(key)
-    return known.flatMap(({ index, value }) => {
+    return known.flatMap(({ value }, index) => {
         if (value.kind !== TARGET_VALUE_KIND.ACCEPTED) return []
-        const decision = mergeDecision(
-            { locale, key, value, sourceText, revision },
-            known,
-            standing
-        )
+        const decision = mergeDecision({ value, sourceText, revision }, known, acceptedPairs)
         const review = decision ? decision.pending !== null : index === 0
         return review ? [value.targetText] : []
     })
@@ -292,7 +290,7 @@ export function applyMerge(
     state: HistoryState,
     sides: readonly MergeSide[],
     next: HistorySnapshot,
-    { changed, contains }: Divergence
+    changed: ReadonlySet<string>
 ): HistoryEvent[] {
     const { revision } = next
     const first = sides[0]!.snapshot
@@ -326,40 +324,30 @@ export function applyMerge(
     const reviewed = new Set<string>()
     for (const { id, locale, key, sides: known } of before) {
         const own = state.entries.get(id)
-        const { acceptedPairs, standing } = poolEvidence(known, contains)
+        const acceptedPairs = poolAcceptedPairs(known)
         const merged = {
-            locale,
-            key,
             value: targetAt(next, locale, key),
             sourceText: next.source.get(key),
             revision,
         }
         const readable = !unreadable.has(locale) && !unreadable.has('en')
-        const decision = readable ? mergeDecision(merged, known, standing) : undefined
+        const decision = readable ? mergeDecision(merged, known, acceptedPairs) : undefined
         if (!decision) {
             if (!own || own.gapIds.size > 0) continue
             for (const [pair, checkpoint] of own.acceptedPairs) {
-                if (!own.standing?.get(pair)?.includes(revision)) continue
-                acceptedPairs.set(pair, checkpoint)
-                standing.set(pair, [revision])
+                if (!acceptedPairs.has(pair)) acceptedPairs.set(pair, checkpoint)
             }
-            putEntry(state, { ...own, acceptedPairs, standing })
+            putEntry(state, { ...own, acceptedPairs })
             continue
         }
         const { checkpoint, pending } = decision
-        if (pending?.provenance === PENDING_PROVENANCE.EXPLICIT_REQUEST) {
-            if (pending.revision === revision) {
-                const pair = pairKey(merged.sourceText, pending.targetText)
-                standing.delete(pair)
-                acceptedPairs.delete(pair)
-            }
-        }
         if (checkpoint && decision.accepts) {
             const pair = pairKey(checkpoint.sourceText, checkpoint.targetText)
-            acceptedPairs.set(pair, checkpoint)
-            standing.set(pair, [revision])
+            if (!acceptedPairs.has(pair)) acceptedPairs.set(pair, checkpoint)
         }
-        if (pending && merged.value.kind === TARGET_VALUE_KIND.ACCEPTED) reviewed.add(id)
+        if (pending && merged.value.kind === TARGET_VALUE_KIND.ACCEPTED) {
+            reviewed.add(id)
+        }
         const lastProven = known.map((side) => side.entry?.lastProvenCheckpoint).find(Boolean)
         putEntry(state, {
             locale,
@@ -368,7 +356,6 @@ export function applyMerge(
             lastProvenCheckpoint: checkpoint ?? lastProven ?? null,
             pending,
             acceptedPairs,
-            standing,
             gapIds: new Set(),
             owner: state.owner,
         })

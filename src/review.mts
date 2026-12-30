@@ -220,7 +220,7 @@ function formatReviewProblem(problem: ReviewProblem, localeId: string) {
             return 'Keep is unavailable because the current target has incompatible placeholders'
         case 'no-acceptance-diff':
             return (
-                'This is canonically identical to the committed value, so Git would record no acceptance. ' +
+                'This is canonically identical to a committed value, so Git would record no acceptance. ' +
                 acceptanceInstruction(problem.remediation, localeId)
             )
     }
@@ -460,7 +460,7 @@ async function promptAction(candidate: Candidate, ask: Ask, stdout: CliOutput) {
         ? undefined
         : availability.reason === 'placeholder-mismatch'
           ? 'runtime currently uses English'
-          : 'the target is canonically identical to the committed value'
+          : 'the target is canonically identical to a committed value'
     const choices = blocked
         ? `[e] Edit, [s] Skip (Keep unavailable: ${blocked})`
         : '[e] Edit, [k] Keep, [s] Skip'

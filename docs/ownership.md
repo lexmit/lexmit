@@ -77,9 +77,9 @@ locale file, and skips files marked with `git add -N` because Git won't commit t
 ## Acceptance has to exist in Git
 
 `lexmit review` lists entries that are effectively Review, including those whose `?` the bot has
-yet to write. Keep and Edit compare the proposed unmarked value with the committed value.
-Either action needs a change that Git can record, such as removing a committed `? ` marker or
-changing the translated text.
+yet to write. Keep and Edit compare the proposed unmarked value with the committed value, or with
+both sides during a merge. Either action needs a change that Git can record, such as removing a
+committed `? ` marker or changing the translated text.
 
 If the translation text is unchanged, removing an uncommitted marker leaves an empty diff. To keep
 that translation after an English change, run `lexmit sync <locale>` to sync just that language.
@@ -95,7 +95,9 @@ translation nobody can see.
 
 A Keep counts for the English on the branch where you made it. With a merge commit, lexmit reads
 both sides, whichever parent Git lists first. If the merge keeps that translation but takes newer
-English from the base branch, the key is in Review unless the pair was already accepted.
+English from the base branch, the key is in Review unless the pair was already accepted. An earlier
+acceptance doesn't count while either side still has a `? ` marker from a review somebody asked for,
+unless the other side has the same translation accepted for the merged English.
 
 A squash merge leaves one commit. If it removes the `? ` marker, lexmit sees a Keep for the newer
 English. If the translation was already unmarked and stays the same, the Keep disappears. A rebase
@@ -105,8 +107,10 @@ run `lexmit sync <locale>` and commit the `? ` marker. Choose Keep or Edit in `l
 commit your decision before merging the feature branch.
 
 `lexmit verify --squash` finds these translations in a pull request. It needs the merge commit that
-GitHub checks out for `pull_request` events. It also fails if the squash would leave a `? ` marker
-on the base branch without an earlier accepted translation, because replay would stop there.
+GitHub checks out for `pull_request` events. It also fails if `lexmit verify` would fail on the base
+branch after the squash, for example because a `? ` marker has no accepted translation before it. If
+the pull request adds `lexmit.config.json` without `historyBaseline`, its squash commit becomes the
+baseline.
 
 During a merge, `lexmit sync`, `lexmit review` and `lexmit verify` read both sides even before
 you commit.
@@ -153,8 +157,9 @@ with incomplete evidence reported separately. History-dependent validation and m
 fail before writing when a usable target still depends on that evidence. Absence and scaffolds
 remain Missing.
 
-Malformed historical files are never repaired in code. Every replay that includes a `null` value or
-a malformed marker fails, even after a fix.
+Malformed historical files are never repaired in code. A `null` value or a malformed marker on the
+first-parent line makes every replay that includes it fail, even after a fix. On a side branch, it
+means only the files at that branch's tip count.
 
 An observable Edit against readable English or removal of a committed explicit review marker can
 prove fresh acceptance. Identical text on both sides of the gap, or English returning to an

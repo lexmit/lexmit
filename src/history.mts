@@ -27,7 +27,7 @@ import {
     type TargetEvent,
 } from './history-events.mts'
 
-import { applyMerge, findDivergence, type MergeSide, type Merging } from './history-merge.mts'
+import { applyMerge, changedSinceSplit, type MergeSide, type Merging } from './history-merge.mts'
 
 type Adapter = ReturnType<typeof createGitAdapter>
 export type HistoryGit = Pick<
@@ -806,7 +806,7 @@ function replayHistory(
                     state,
                     [{ snapshot: parent.snapshot!, state }, ...joined],
                     next,
-                    findDivergence(commits, positions, [
+                    changedSinceSplit(commits, [
                         commit.parents[0],
                         ...joined.map(({ position }) => position),
                     ])
@@ -839,9 +839,8 @@ function replayHistory(
     })
     const merging = joined.length > 1 && {
         sides: joined,
-        divergence: findDivergence(
+        changed: changedSinceSplit(
             commits,
-            positions,
             joined.map(({ position }) => position)
         ),
     }
@@ -858,12 +857,12 @@ function replayHistory(
 // The staged check sets allowUnreadableHead so it can check repairs even when a locale file in the
 // last commit is unreadable.
 export function analyzeCommittedHistory(
-    options: HistoryOptions & { allowUnreadableHead?: boolean; merging?: string[] } = {}
+    options: HistoryOptions & { allowUnreadableHead?: boolean } = {}
 ): HistoryAnalysis {
     const localeDir = options.localeDir ?? lexmitConfig().localeDir
     const git = options.git ?? createGitAdapter({ cwd: options.cwd })
     const { commit: baseline, origin } = resolveOptionBaseline(options, git)
-    const merging = options.merging ?? (options.revision === undefined ? git.mergeHeads() : [])
+    const merging = options.revision === undefined ? git.mergeHeads() : []
     const head = assertHistoryAvailable(git, baseline, options.revision ?? 'HEAD', merging)
 
     const counters = { bundleParses: 0 }
@@ -974,8 +973,8 @@ function reduceProspective(
     const state = forkHistoryState(history.state)
     let prospectiveEvents: HistoryEvent[]
     if (history.merging) {
-        const { sides, divergence } = history.merging
-        prospectiveEvents = applyMerge(state, sides, snapshot, divergence)
+        const { sides, changed } = history.merging
+        prospectiveEvents = applyMerge(state, sides, snapshot, changed)
     } else {
         applyEvidenceGaps(state, history.snapshot, snapshot)
         const transition = analyzeTransition(history.snapshot, snapshot, snapshot.revision)

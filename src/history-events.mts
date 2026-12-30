@@ -72,9 +72,6 @@ export type HistoryEntry = {
     lastProvenCheckpoint: Checkpoint | null
     pending: Pending | null
     acceptedPairs: Map<string, Checkpoint>
-    // For each pair, the commits whose acceptance still counts. An explicit review
-    // request clears the pair. Only histories with merges need this map.
-    standing: Map<string, string[]> | undefined
     gapIds: Set<string>
     // Only the state holding this owner may change the entry. Others copy it first.
     owner: object
@@ -168,7 +165,7 @@ export function pairKey(sourceText: string | undefined, targetText: string | und
     return `${normalize(sourceText)}${KEY_SEPARATOR}${normalize(targetText)}`
 }
 
-export function canonicalTargetText(value: TargetValue | undefined) {
+function canonicalTargetText(value: TargetValue | undefined) {
     if (!value) return undefined
     if (value.kind === TARGET_VALUE_KIND.ACCEPTED) return value.targetText
     if (value.kind === TARGET_VALUE_KIND.PENDING) return value.targetText
@@ -410,7 +407,6 @@ function entryFor(state: HistoryState, localeId: string, key: string): HistoryEn
             lastProvenCheckpoint: null,
             pending: null,
             acceptedPairs: new Map(),
-            standing: state.changed ? new Map() : undefined,
             gapIds: new Set(),
             owner: state.owner,
         })
@@ -422,7 +418,6 @@ function entryFor(state: HistoryState, localeId: string, key: string): HistoryEn
     return putEntry(state, {
         ...entry,
         acceptedPairs: new Map(entry.acceptedPairs),
-        standing: entry.standing && new Map(entry.standing),
         gapIds: new Set(entry.gapIds),
     })
 }
@@ -443,7 +438,7 @@ export function checkpointOf(
 
 // A withdrawal clears the active checkpoint but never the pair index: a later source return
 // still has to be able to ask whether this exact pair was ever accepted.
-export function recordAcceptance(
+function recordAcceptance(
     entry: HistoryEntry,
     event: { sourceText: string | undefined; targetText: string; revision: string }
 ) {
@@ -454,7 +449,6 @@ export function recordAcceptance(
     entry.pending = null
     const id = pairKey(event.sourceText, event.targetText)
     if (!entry.acceptedPairs.has(id)) entry.acceptedPairs.set(id, checkpoint)
-    entry.standing?.set(id, [event.revision])
 }
 
 function acceptedPairCheckpoint(
@@ -486,8 +480,11 @@ function recordPending(
 // being mistaken for somebody asking for review.
 function recordSourceTriggeredDebt(state: HistoryState, event: SourceEvent) {
     for (const localeId of state.locales) {
-        const known = state.entries.get(entryId(localeId, event.key))
-        if (!known?.checkpoint) continue
+        const id = entryId(localeId, event.key)
+        const known = state.entries.get(id)
+        // A merge has to look at this key again even if its entry stays the same.
+        if (known) state.changed?.push(id)
+        if (event.kind === HISTORY_EVENT.SOURCE_REMOVED || !known?.checkpoint) continue
         if (sameText(known.checkpoint.sourceText, event.sourceText)) continue
         // A Keep for newer English doesn't undo this text's acceptance for the older wording.
         const returned =
@@ -497,7 +494,8 @@ function recordSourceTriggeredDebt(state: HistoryState, event: SourceEvent) {
             entryFor(state, localeId, event.key).checkpoint = returned
             continue
         }
-        if (known.pending) continue
+        // Restored English that matches nothing accepted adds no debt of its own.
+        if (known.pending || event.kind === HISTORY_EVENT.SOURCE_ADDED) continue
         recordPending(
             entryFor(state, localeId, event.key),
             {
@@ -529,9 +527,7 @@ export function applyEvents(state: HistoryState, events: HistoryEvent[]): Histor
     const applied: HistoryEvent[] = []
     for (const originalEvent of events) {
         if (originalEvent.locale === undefined) {
-            if (originalEvent.kind === HISTORY_EVENT.SOURCE_CHANGED) {
-                recordSourceTriggeredDebt(state, originalEvent)
-            }
+            recordSourceTriggeredDebt(state, originalEvent)
             applied.push(originalEvent)
             continue
         }
@@ -573,10 +569,19 @@ export function applyEvents(state: HistoryState, events: HistoryEvent[]): Histor
         }
         if (PENDING_EVENTS.has(event.kind)) {
             if (event.kind === HISTORY_EVENT.SOURCE_TRIGGERED_PENDING) {
-                recordPending(entry, event, PENDING_PROVENANCE.SOURCE_CHANGE)
+                // A merge can drop the marker of a request nobody has answered.
+                const requested =
+                    !event.canonicalChanged &&
+                    entry.pending?.provenance === PENDING_PROVENANCE.EXPLICIT_REQUEST
+                recordPending(
+                    entry,
+                    event,
+                    requested
+                        ? PENDING_PROVENANCE.EXPLICIT_REQUEST
+                        : PENDING_PROVENANCE.SOURCE_CHANGE
+                )
             } else if (event.kind === HISTORY_EVENT.EXPLICIT_REVIEW_REQUESTED) {
                 recordPending(entry, event, PENDING_PROVENANCE.EXPLICIT_REQUEST)
-                entry.standing?.delete(pairKey(event.sourceText, event.targetText))
             } else {
                 recordPending(entry, event, PENDING_PROVENANCE.ORPHAN)
             }
